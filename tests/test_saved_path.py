@@ -83,9 +83,12 @@ class HtmlTests(unittest.TestCase):
                       html)
 
     def test_panel(self):
-        self.assertIn('<button id="copypath" type="button">Copy path</button>', plugin.PANEL_HTML)
-        self.assertIn("await navigator.clipboard.writeText(path);", plugin.PANEL_HTML)
-        self.assertIn('$("steps").textContent = message.steps || "";', plugin.PANEL_HTML)
+        self.assertIn('<button id="copypath" type="button">Copy full path</button>', plugin.PANEL_HTML)
+        self.assertIn('<input id="savedpath" class="path-field" type="text" readonly aria-label="Full path">',
+                      plugin.PANEL_HTML)
+        self.assertIn('<strong id="savedname"></strong>', plugin.PANEL_HTML)
+        self.assertIn("Recent files for layerling", plugin.PANEL_HTML)
+        self.assertIn("<li>Press Ctrl+L, then Ctrl+V.</li>", plugin.PANEL_HTML)
 
 
 if __name__ == "__main__":

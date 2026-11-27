@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 import struct
 import tempfile
@@ -150,10 +151,21 @@ class PanelTests(unittest.TestCase):
             def export_3mf_copy(path):
                 Path(path).write_bytes(b"project")
 
+            config = "{}"
+
+            class ScriptCapability:
+                def get_config(self):
+                    return config
+
+                def save_config(self, value):
+                    nonlocal config
+                    config = value
+                    return True
+
             orca = SimpleNamespace(
                 base=object, plugin=lambda cls: cls,
                 pages=SimpleNamespace(PagesPluginCapabilityBase=object),
-                script=SimpleNamespace(ScriptPluginCapabilityBase=object),
+                script=SimpleNamespace(ScriptPluginCapabilityBase=ScriptCapability),
                 host=SimpleNamespace(
                     model=lambda: SimpleNamespace(objects=lambda: objects),
                     plater=lambda: SimpleNamespace(export_3mf_copy=export_3mf_copy),
@@ -178,8 +190,8 @@ class PanelTests(unittest.TestCase):
                 panel.on_message({"type": "export", "id": ""})
                 self.assertEqual((storage / "Downloads" / "whole-plate.3mf").read_bytes(), b"project")
                 saved = str(storage / "Downloads" / "whole-plate.3mf")
-                self.assertEqual(messages[-1], {"type": "status", "message": f"Saved for layerling: {saved}",
-                                                "path": saved, "steps": module.IMPORT_STEPS})
+                self.assertEqual(messages[-1], {"type": "saved", "name": "whole-plate.3mf", "path": saved,
+                                                "recent": [{"name": "whole-plate.3mf", "path": saved}]})
                 # No tab page yet: kept for its next "ready".
                 self.assertEqual([m["path"] for m in module._pending_saved], [saved])
                 editor_messages = []
@@ -195,11 +207,29 @@ class PanelTests(unittest.TestCase):
                     self.assertEqual(editor_messages[-1]["fileName"], "whole-plate.3mf")
                     self.assertEqual(editor_messages[-1]["mediaType"], "model/3mf")
                     self.assertEqual(base64.b64decode(editor_messages[-1]["base64"]), b"project")
-                    self.assertEqual(messages[-1]["message"], "Sent to the layerling tab — open it and confirm")
+                    self.assertEqual(messages[-1], {"type": "offered",
+                                                    "message": "Sent to the layerling tab — open it and confirm"})
                     self.assertFalse((storage / "Downloads" / "whole-plate-2.3mf").exists())
                     page.on_message({"action": "editor_state", "connected": False, "offers": False})
                     panel.on_message({"type": "export", "id": ""})
                     self.assertTrue((storage / "Downloads" / "whole-plate-2.3mf").exists())
                 panel.on_close()
                 panel.on_message({"type": "refresh"})
-                self.assertEqual(messages[-1]["type"], "status")
+                self.assertEqual(messages[-1]["type"], "saved")
+
+                # Save more files, then load their config in a new capability.
+                saved_paths = []
+                for i in range(6):
+                    path = storage / f"part-{i}.stl"
+                    path.touch()
+                    saved_paths.append(str(path))
+                    panel._recent_files(str(path))
+                latest = saved_paths[:0:-1]
+                self.assertEqual(json.loads(config)["recent_files"], latest)
+                Path(latest[1]).unlink()
+                surviving = [latest[0], *latest[2:]]
+                reopened = module.LayerlingPanel()
+                reopened.on_load()
+                reopened.on_message({"type": "refresh"})
+                self.assertEqual([file["path"] for file in messages[-1]["recent"]], surviving)
+                self.assertEqual(json.loads(config)["recent_files"], surviving)

@@ -1180,7 +1180,15 @@ PANEL_HTML = r"""<!doctype html>
   select { display: block; width: 100%; margin: 0 0 6px; }
   #export { background: var(--accent); color: #1a1a1a; font-weight: 600; }
   #status { margin-top: 8px; }
-  #saved input { width: 100%; box-sizing: border-box; margin: 4px 0; font: 12px ui-monospace, monospace;
+  #saved { margin: 8px 0; padding: 10px; border: 1px solid #4a505a; border-radius: 6px;
+           background: #252a31; }
+  .saved-header, .recent-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .recent-row button { font-size: 11px; padding: 3px 6px; flex-shrink: 0; }
+  #copypath { display: block; width: 100%; padding: 8px; background: var(--accent);
+              color: #1a1a1a; font-weight: 700; }
+  #steps { margin: 6px 0 0; padding-left: 20px; color: var(--muted); }
+  #steps li { padding: 0; border: none; }
+  .path-field { width: 100%; box-sizing: border-box; margin: 4px 0; font: 12px ui-monospace, monospace;
                  background: #2b3038; color: var(--fg); border: 1px solid #4a505a; border-radius: 4px; padding: 3px 6px; }
 </style>
 <button id="refresh" type="button">Refresh</button>
@@ -1194,42 +1202,102 @@ PANEL_HTML = r"""<!doctype html>
 <button id="export" type="button">Send</button>
 <p id="status" role="status"></p>
 <div id="saved" hidden>
-  <button id="copypath" type="button">Copy path</button> <span id="copied"></span>
-  <input id="savedpath" readonly hidden aria-label="Full path">
-  <p id="steps"></p>
+  <div class="saved-header">
+    <strong id="savedname"></strong>
+    <button id="dismiss" type="button">Dismiss</button>
+  </div>
+  <input id="savedpath" class="path-field" type="text" readonly aria-label="Full path">
+  <button id="copypath" type="button">Copy full path</button>
+  <ol id="steps">
+    <li>Open the layerling tab → Import → click to choose.</li>
+    <li>Press Ctrl+L, then Ctrl+V.</li>
+    <li>Press Enter.</li>
+  </ol>
 </div>
+<section id="recent" hidden>
+  <h2>Recent files for layerling</h2>
+  <ul id="recentfiles"></ul>
+</section>
 <script>
   const $ = id => document.getElementById(id);
   const refresh = () => orca.postMessage({type: "refresh"});
-  let refreshTimer;
+  let refreshTimer, recentSnapshot;
   $("refresh").onclick = refresh;
   $("export").onclick = () => orca.postMessage({type: "export", id: $("target").value});
-  // The clipboard API may be missing in Orca's web view: then select the path for Ctrl+C.
-  $("copypath").onclick = async () => {
-    const path = $("savedpath").value;
+  async function copyFullPath(field, clipboard, copySelection) {
+    const path = field.value;
     try {
-      await navigator.clipboard.writeText(path);
-      $("copied").textContent = "Copied";
+      await clipboard.writeText(path);
+      return true;
     } catch {
-      const field = $("savedpath");
-      field.hidden = false; field.focus(); field.select();
-      let copied = false;
-      try { copied = document.execCommand("copy"); } catch {}
-      $("copied").textContent = copied ? "Copied" : "Press Ctrl+C";
+      if (field.value !== path) return false;
+      field.hidden = false;
+      field.focus();
+      field.select();
+      try { return copySelection(); } catch { return false; }
     }
-  };
+  }
+
+  function bindCopy(button, field) {
+    let timer;
+    button.onclick = async () => {
+      clearTimeout(timer);
+      const path = field.value;
+      const copied = await copyFullPath(field, navigator.clipboard, () => document.execCommand("copy"));
+      if (field.value !== path) return;
+      button.textContent = copied ? "Copied ✓" : "Press Ctrl+C";
+      if (copied) timer = setTimeout(() => { button.textContent = "Copy full path"; }, 2000);
+    };
+  }
+
+  function renderRecent(files) {
+    const snapshot = JSON.stringify(files);
+    if (snapshot === recentSnapshot) return;
+    recentSnapshot = snapshot;
+    const list = $("recentfiles");
+    list.replaceChildren();
+    $("recent").hidden = !files.length;
+    for (const file of files) {
+      const item = document.createElement("li");
+      const row = document.createElement("div");
+      row.className = "recent-row";
+      const name = document.createElement("span");
+      name.textContent = file.name;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Copy full path";
+      const field = document.createElement("input");
+      field.type = "text";
+      field.className = "path-field";
+      field.readOnly = true;
+      field.hidden = true;
+      field.value = file.path;
+      field.setAttribute("aria-label", "Full path for " + file.name);
+      bindCopy(button, field);
+      row.append(name, button);
+      item.append(row, field);
+      list.append(item);
+    }
+  }
+
+  bindCopy($("copypath"), $("savedpath"));
+  $("dismiss").onclick = () => { $("saved").hidden = true; };
   orca.onMessage(message => {
     if (message.type === "changed") {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(refresh, 250);
-    } else if (message.type === "status") {
+    } else if (message.type === "saved") {
+      $("status").textContent = "";
+      $("savedname").textContent = message.name;
+      $("savedpath").value = message.path;
+      $("copypath").textContent = "Copy full path";
+      $("saved").hidden = false;
+      renderRecent(message.recent);
+    } else if (message.type === "status" || message.type === "offered") {
       $("status").textContent = message.message;
-      $("saved").hidden = !message.path;
-      $("savedpath").hidden = true;
-      $("copied").textContent = "";
-      $("savedpath").value = message.path || "";
-      $("steps").textContent = message.steps || "";
+      if (message.type === "offered") $("saved").hidden = true;
     } else if (message.type === "state") {
+      renderRecent(message.recent);
       const designs = $("designs");
       designs.replaceChildren();
       $("empty").textContent = message.designs.length ? "" : "No layerling designs on the plate.";
@@ -1347,6 +1415,24 @@ def saved_for_layerling_message(path) -> dict:
     return {"type": "saved_for_layerling", "path": str(path), "name": path.name, "steps": IMPORT_STEPS}
 
 
+def recent_panel_paths(entries) -> list[str]:
+    """Keep the five newest distinct absolute paths that still exist."""
+    paths = []
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, str) or entry in paths:
+                continue
+            path = Path(entry)
+            try:
+                if path.is_absolute() and path.is_file():
+                    paths.append(entry)
+            except OSError:
+                continue
+            if len(paths) == 5:
+                break
+    return paths
+
+
 def announce_saved_for_layerling(path) -> bool:
     """Tell the tab page where a file for layerling's Import was saved.
 
@@ -1448,6 +1534,27 @@ if orca is not None:
                 # Let the WebView request fresh state after the model update settles.
                 self._panel.post({"type": "changed"})
 
+        def _recent_files(self, saved_path=None):
+            try:
+                config = json.loads(self.get_config() or "{}")
+            except (TypeError, ValueError, RuntimeError):
+                config = {}
+            if not isinstance(config, dict):
+                config = {}
+
+            stored = config.get("recent_files", [])
+            paths = recent_panel_paths(stored)
+            if saved_path is not None:
+                paths = recent_panel_paths([saved_path, *paths])
+            if paths != stored:
+                config["recent_files"] = paths
+                try:
+                    if self.save_config(json.dumps(config)) is False:
+                        print("[layerling] Could not save recent files", file=sys.stderr)
+                except Exception as exc:
+                    print(f"[layerling] Could not save recent files: {exc}", file=sys.stderr)
+            return [{"name": Path(path).name, "path": path} for path in paths]
+
         def _refresh(self, objects, designs, targets):
             rows = []
             seen = {}
@@ -1464,6 +1571,7 @@ if orca is not None:
             self._panel.post({
                 "type": "state",
                 "designs": rows,
+                "recent": self._recent_files(),
                 "objects": [{"id": key, "name": obj.name or "Object"} for key, obj in targets.items()],
             })
 
@@ -1481,12 +1589,12 @@ if orca is not None:
                     raise ValueError("This object has no model parts to export.")
                 write_binary_stl(path, meshes)
             if offer_to_editor(path):
-                return {"type": "status", "message": "Sent to the layerling tab — open it and confirm"}
+                return {"type": "offered", "message": "Sent to the layerling tab — open it and confirm"}
             download = copy_panel_download(path, downloads_dir())
             announce_saved_for_layerling(download)
             saved = saved_for_layerling_message(download)
-            return {"type": "status", "message": f"Saved for layerling: {saved['path']}",
-                    "path": saved["path"], "steps": saved["steps"]}
+            return {"type": "saved", "name": saved["name"], "path": saved["path"],
+                    "recent": self._recent_files(saved["path"])}
 
         def on_message(self, data):
             if self._panel is None:

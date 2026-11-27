@@ -114,6 +114,47 @@ vm.runInContext(`
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_panel_copy_path_fallback(self):
+        harness = r'''
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const script = require('node:fs').readFileSync(0, 'utf8');
+const elements = new Map();
+const context = vm.createContext({
+  document: {getElementById: id => {
+    if (!elements.has(id)) elements.set(id, {});
+    return elements.get(id);
+  }},
+  orca: {onMessage() {}, postMessage() {}},
+});
+vm.runInContext(script, context);
+const copy = vm.runInContext('copyFullPath', context);
+(async () => {
+  const events = [];
+  const path = '/home/user/Downloads/part.stl';
+  const field = {value: path, hidden: true, focus: () => events.push('focus'),
+    select: () => events.push('select')};
+  const clipboard = {writeText: async value => events.push(value)};
+  const execCopy = () => { events.push('copy'); return true; };
+
+  assert.equal(await copy(field, clipboard, execCopy), true);
+  assert.deepEqual(events.splice(0), [path]);
+  assert.equal(await copy(field, undefined, execCopy), true);
+  assert.deepEqual(events.splice(0), ['focus', 'select', 'copy']);
+  assert.equal(field.hidden, false);
+
+  const rejected = {writeText: async () => { throw Error('Clipboard unavailable'); }};
+  assert.equal(await copy(field, rejected, () => false), false);
+  assert.deepEqual(events.splice(0), ['focus', 'select']);
+  assert.equal(await copy(field, rejected, () => { throw Error('Copy unavailable'); }), false);
+  assert.deepEqual(events, ['focus', 'select']);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+        panel_script, = scripts(self.built.PANEL_HTML)
+        proc = subprocess.run(["node", "-e", harness], input=panel_script, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_built_file_still_works(self):
         self.assertEqual(self.built.validate_file_payload(
             {"fileName": "a.stl", "mediaType": "model/stl", "size": 4, "base64": "bWVzaA=="})[2], b"mesh")
