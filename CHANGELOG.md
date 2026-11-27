@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Round trip: each design is staged as its own file, so sending it again updates
+  the object it is on the plate as (Reload from disk replaces it in place), with
+  **Add another copy** as the alternative; an OrcaSlicer notification after each
+  send; a **layerling panel** in Prepare that lists layerling objects, marks
+  changed ones and saves an object or the whole plate for layerling's Import.
+
 ### Changed
 - The tab opens layerling's start page (`https://layerling.com/`, local
   default `http://127.0.0.1:47317/`): create or open a design there. Until the

@@ -44,6 +44,28 @@ default; 3MF is also accepted (up to 300 MiB). The model lands on the plate in
 Prepare. With the Downloads fallback active, exports you save to Downloads are
 picked up automatically.
 
+
+## Round trip: layerling ⇄ plate
+
+1. Design in the layerling tab, then **Export → Send to OrcaSlicer**. The status
+   line and an OrcaSlicer notification say it is on the plate. Open the
+   **Prepare** tab yourself: plugins cannot switch tabs.
+2. Slice and review.
+3. To change it, go back to the layerling tab, open the design from the start
+   page, edit it, and send it again. The tab says **Updated**. In Prepare,
+   right-click the object → **Reload from disk** (Ctrl+Shift+R): the new version
+   replaces the old one and keeps its position, rotation and settings.
+   **Add another copy** puts a second object on the plate instead.
+   Each design is kept as one file in the plugin's `designs` folder, under its
+   export name, so keep the same name to update the same object.
+4. The **layerling panel** in Prepare (reopen it with the plugin's *Show
+   layerling panel* action) lists the objects that came from layerling and
+   marks the ones changed since they were loaded. **Send to layerling** saves an
+   object, or the whole plate as a 3MF, to Downloads; in the layerling tab, use
+   **Import** and choose it.
+5. Opening a plate object straight in the editor needs a layerling update that
+   is not available yet.
+
 ## Linux only for now
 
 The first release is Linux only. On other systems the tab shows a notice, the
