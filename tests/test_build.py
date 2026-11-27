@@ -105,9 +105,11 @@ vm.runInContext(`
   listeners.load();
   assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: false, offers: false});
   assert.equal(frameMessages.at(-1)[0].type, 'layerling:host');
-  const sent = frameMessages.length;
+  // Not "sent": the page declares a global function sent(), and a top-level
+  // const of the same name in this shared context is a SyntaxError (Node 22).
+  const framesBefore = frameMessages.length;
   receiveOrca(offer);
-  assert.equal(frameMessages.length, sent);
+  assert.equal(frameMessages.length, framesBefore);
 `, context);
 '''
         proc = subprocess.run(["node", "-e", harness], input=json.dumps(scripts(self.built.page_html())),
