@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = []
+# dependencies = ["numpy"]
 #
 # [tool.orcaslicer.plugin]
 # name = "layerling"
@@ -20,6 +20,8 @@ import base64
 import json
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -101,6 +103,8 @@ def init_message(cfg: dict, downloads: Path | None, can_send: bool, has_app: boo
 # Only the folder matters: a cloud install gets a generated file name.
 HERE = Path(__file__).resolve().parent
 _storage: list[Path] = []
+_panel_downloads: dict[Path, float] = {}
+_panel_downloads_lock = threading.Lock()
 
 
 def downloads_dir() -> Path:
@@ -239,6 +243,11 @@ def list_command(folder: Path) -> list[str]:
     return ["/usr/bin/find", str(folder), "-maxdepth", "1", "-type", "f", "-printf", "%T@\\t%s\\t%p\\0"]
 
 
+def is_panel_download(path: Path, mtime: float) -> bool:
+    with _panel_downloads_lock:
+        return _panel_downloads.get(path) == mtime
+
+
 def newest_export(folder: Path) -> Path | None:
     try:
         out = subprocess.run(list_command(folder), capture_output=True, timeout=10).stdout
@@ -251,8 +260,10 @@ def newest_export(folder: Path) -> Path | None:
             mtime = float(mtime)
         except ValueError:
             continue
-        if Path(path).suffix.lower() in MODEL_EXTS and mtime > best_time:
-            best, best_time = Path(path), mtime
+        candidate = Path(path)
+        if candidate.suffix.lower() in MODEL_EXTS and mtime > best_time:
+            if not is_panel_download(candidate, mtime):
+                best, best_time = candidate, mtime
     return best
 
 
@@ -658,21 +669,27 @@ def page_html() -> str:
 
 
 def permissions(can_send: bool = CAN_SEND) -> dict:
-    """What the plugin asks Orca for. Everything it writes is in storage_dir()."""
+    """Declare storage writes and the Prepare panel’s Downloads destination."""
     storage = storage_dir()
-    perms = {"fs_readwrite": [str(storage), str(storage / "*")]}  # tab icon
+    downloads = downloads_dir()
+    # Orca grants trees with a trailing /*. The panel's export names and
+    # collision suffixes depend on the plate and Downloads at export time.
+    outbox = str(storage / "outbox" / "*")
+    user_dirs = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs"
+    perms = {
+        "fs_readwrite": [str(storage), str(storage / "*"), outbox, str(downloads / "*")],
+        "fs_read": [outbox, str(user_dirs)],
+    }
     if not can_send:
         return perms
     designs = designs_dir(storage)
     perms["fs_readwrite"] += [str(designs), str(designs / "*"), str(send_path_file())]
-    downloads = downloads_dir()
     process = [repr(list_command(downloads)), repr(send_command())]
     if os.path.exists(LAYERLING_APP):
         process.append(repr(start_layerling_command()))
+    perms["fs_read"].extend([str(downloads), str(downloads / "*")])
     perms.update(
         threading=True,
-        fs_read=[str(downloads), str(downloads / "*"),
-                 str(Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs")],
         process=process,
     )
     return perms
@@ -742,7 +759,8 @@ if orca is not None:
                     continue
                 time.sleep(0.8)  # wait until the browser has finished writing
                 again = describe(Path(info["path"]))
-                if not again or again["size"] != info["size"]:
+                if (not again or again["size"] != info["size"]
+                        or is_panel_download(Path(again["path"]), again["mtime"])):
                     continue
                 self._seen = again["mtime"]
                 send = read_config(self._cfg())["auto"]
@@ -881,6 +899,282 @@ if orca is not None:
             except Exception as exc:
                 self.post_message({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
 
+# ------------------------------------------------------------------
+# Prepare panel
+# ------------------------------------------------------------------
+
+PANEL_HTML = r"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; --bar: #1f2329; --fg: #e8eaed; --muted: #9aa0a6; --accent: #ff9f1c; }
+  body { margin: 0; padding: 10px 12px; background: var(--bar); color: var(--fg);
+         font: 13px/1.4 system-ui, sans-serif; overflow-wrap: anywhere; }
+  h2 { font-size: 14px; margin: 10px 0 6px; }
+  ul { margin: 0; padding: 0; list-style: none; }
+  li { padding: 6px 0; border-bottom: 1px solid #343942; }
+  p { margin: 4px 0; color: var(--muted); }
+  .changed { color: var(--accent); }
+  button, select { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid #4a505a;
+                   background: #2b3038; color: var(--fg); cursor: pointer; }
+  select { display: block; width: 100%; margin: 0 0 6px; }
+  #export { background: var(--accent); color: #1a1a1a; font-weight: 600; }
+  #status { margin-top: 8px; }
+</style>
+<button id="refresh" type="button">Refresh</button>
+<h2>From layerling</h2>
+<ul id="designs"></ul>
+<p id="empty">Loading…</p>
+<h2>Send to layerling</h2>
+<select id="target" aria-label="Object or whole plate">
+  <option value="">Whole plate</option>
+</select>
+<button id="export" type="button">Send</button>
+<p id="status" role="status"></p>
+<script>
+  const $ = id => document.getElementById(id);
+  const refresh = () => orca.postMessage({type: "refresh"});
+  let refreshTimer;
+  $("refresh").onclick = refresh;
+  $("export").onclick = () => orca.postMessage({type: "export", id: $("target").value});
+  orca.onMessage(message => {
+    if (message.type === "changed") {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(refresh, 250);
+    } else if (message.type === "status") {
+      $("status").textContent = message.message;
+    } else if (message.type === "state") {
+      const designs = $("designs");
+      designs.replaceChildren();
+      $("empty").textContent = message.designs.length ? "" : "No layerling designs on the plate.";
+      for (const design of message.designs) {
+        const row = document.createElement("li");
+        row.textContent = design.name;
+        if (design.changed) {
+          const changed = document.createElement("span");
+          changed.className = "changed";
+          changed.textContent = " · changed in layerling";
+          row.append(changed);
+        }
+        const hint = document.createElement("p");
+        hint.textContent = "To change it: open the layerling tab (your design is on its start page), edit, Export → Send to OrcaSlicer, then here right-click → Reload from disk";
+        row.append(hint);
+        designs.append(row);
+      }
+      const target = $("target");
+      const previous = target.value;
+      target.replaceChildren(new Option("Whole plate", ""));
+      for (const object of message.objects) {
+        target.add(new Option(object.name, object.id));
+      }
+      if ([...target.options].some(option => option.value === previous)) target.value = previous;
+    }
+  });
+  refresh();
+</script>
+</html>
+"""
+
+PLATE_EVENTS = {
+    "NewProject", "ProjectOpened", "ProjectClosed",
+    "ObjectAdded", "ObjectDeleted", "ObjectRenamed", "ObjectChanged",
+    "PlateSelected", "PlateDeleted",
+}
+
+
+def object_stl_meshes(obj):
+    """Yield transformed vertices and triangle indices for each printable part."""
+    import numpy as np
+
+    instances = [np.asarray(instance.matrix()) for instance in obj.instances()]
+    for volume in obj.volumes():
+        if not volume.is_model_part():
+            continue
+        mesh = volume.mesh()
+        count = mesh.triangle_count()
+        if not count:
+            continue
+        try:
+            vertices = mesh.vertices()
+            triangles = mesh.triangles()
+        except (AttributeError, ImportError):
+            vertices = np.asarray([mesh.vertex(i) for i in range(mesh.vertex_count())])
+            triangles = np.asarray([mesh.triangle(i) for i in range(count)])
+        local = np.asarray(volume.matrix())
+        for instance in instances:
+            world = instance @ local
+            linear = world[:3, :3]
+            # Mirroring reverses orientation. Preserve outward winding.
+            faces = triangles[:, [0, 2, 1]] if np.linalg.det(linear) < 0 else triangles
+            yield vertices @ linear.T + world[:3, 3], faces
+
+
+def write_binary_stl(path, meshes):
+    import numpy as np
+
+    record = np.dtype([("normal", "<f4", 3), ("vertices", "<f4", (3, 3)), ("attribute", "<u2")])
+    with path.open("wb") as dst:
+        dst.write(b"layerling".ljust(80, b"\0"))
+        dst.write(struct.pack("<I", sum(len(faces) for _, faces in meshes)))
+        for vertices, faces in meshes:
+            # Limit temporary triangle and normal arrays for large meshes.
+            for start in range(0, len(faces), 65536):
+                points = vertices[faces[start:start + 65536]].astype(np.float64, copy=False)
+                normals = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+                lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+                np.divide(normals, lengths, out=normals, where=lengths != 0)
+                data = np.zeros(len(points), dtype=record)
+                data["normal"] = normals
+                data["vertices"] = points
+                dst.write(data.tobytes())
+
+
+def copy_panel_download(source: Path, downloads: Path) -> Path:
+    if not downloads.is_dir():
+        downloads.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as src, _panel_downloads_lock:
+        number = 1
+        while True:
+            name = source.name if number == 1 else f"{source.stem} ({number}){source.suffix}"
+            target = downloads / name
+            try:
+                dst = target.open("xb")
+            except FileExistsError:
+                number += 1
+                continue
+            try:
+                with dst:
+                    # Use ordinary file opens so Orca audits the declared paths.
+                    shutil.copyfileobj(src, dst)
+                _panel_downloads[target] = target.stat().st_mtime
+            except OSError:
+                target.unlink(missing_ok=True)
+                raise
+            return target
+
+
+def offer_to_editor(path: Path) -> bool:
+    return False
+
+
+def panel_object_id(obj) -> str:
+    value = obj.id
+    return str(value() if callable(value) else value)
+
+
+def panel_object_filename(name: str) -> str:
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name).strip(" .")
+    # Use a portable name even for Windows devices and long UTF-8 names.
+    if re.match(r'(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)', stem):
+        stem = "_" + stem
+    return (stem[:50].rstrip(" .") or "Object") + ".stl"
+
+
+if orca is not None:
+    class LayerlingPanel(orca.script.ScriptPluginCapabilityBase):
+        def __init__(self):
+            super().__init__()
+            self._panel = None
+            self._first_mtimes = {}
+
+        def get_name(self):
+            return "Show layerling panel"
+
+        def on_load(self):
+            try:
+                self._open_panel()
+            except Exception as exc:
+                print(f"[layerling] could not open panel: {exc}", file=sys.stderr)
+
+        def execute(self):
+            if self._panel is not None:
+                return orca.ExecutionResult.skipped("The layerling panel is already open.")
+            self._open_panel()
+            return orca.ExecutionResult.success("layerling panel opened.")
+
+        def _open_panel(self):
+            if self._panel is None:
+                self._storage = storage_dir()
+                self._panel = orca.host.ui.create_dock_panel(
+                    html=PANEL_HTML, title="layerling", width=300, height=420, dock="right",
+                    on_message=self.on_message, on_close=self.on_close,
+                )
+
+        def on_close(self, *_):
+            self._panel = None
+
+        def on_lifecycle_event(self, event, ctx):
+            name = str(getattr(event, "name", event)).split(".")[-1]
+            if name in {"NewProject", "ProjectOpened", "ProjectClosed"}:
+                self._first_mtimes.clear()
+            if self._panel is not None and name in PLATE_EVENTS:
+                # Let the WebView request fresh state after the model update settles.
+                self._panel.post({"type": "changed"})
+
+        def _refresh(self, objects, designs, targets):
+            rows = []
+            seen = {}
+            for design in designs:
+                key = (panel_object_id(objects[design["object_index"]]), str(design["file"]))
+                mtime = design["mtime"]
+                first = self._first_mtimes.get(key, mtime)
+                if first is None:
+                    first = mtime
+                seen[key] = first
+                rows.append({"name": design["name"],
+                             "changed": mtime is not None and first is not None and mtime > first})
+            self._first_mtimes = seen
+            self._panel.post({
+                "type": "state",
+                "designs": rows,
+                "objects": [{"id": key, "name": obj.name or "Object"} for key, obj in targets.items()],
+            })
+
+        def _export(self, obj):
+            outbox = self._storage / "outbox"
+            if not outbox.is_dir():
+                outbox.mkdir(exist_ok=True)
+            if obj is None:
+                path = outbox / "Whole plate.3mf"
+                orca.host.plater().export_3mf_copy(str(path))
+            else:
+                path = outbox / panel_object_filename(obj.name)
+                meshes = list(object_stl_meshes(obj))
+                if not meshes:
+                    raise ValueError("This object has no model parts to export.")
+                write_binary_stl(path, meshes)
+            if offer_to_editor(path):
+                return f"Offered {path.name} to layerling."
+            download = copy_panel_download(path, downloads_dir())
+            return f"Saved to Downloads/{download.name}. In the layerling tab: Import → choose it."
+
+        def on_message(self, data):
+            if self._panel is None:
+                return
+            try:
+                if isinstance(data, str):
+                    data = json.loads(data)
+                if not isinstance(data, dict) or data.get("type") not in ("refresh", "export"):
+                    return
+                model = orca.host.model()
+                objects = model.objects()
+                designs = layerling_objects(model, self._storage)
+                from_layerling = {design["object_index"] for design in designs}
+                targets = {panel_object_id(obj): obj for index, obj in enumerate(objects)
+                           if index not in from_layerling}
+                if data["type"] == "refresh":
+                    self._refresh(objects, designs, targets)
+                else:
+                    key = data.get("id")
+                    if not isinstance(key, str) or (key and key not in targets):
+                        raise ValueError("That object is no longer available. Refresh the list and try again.")
+                    message = self._export(targets.get(key))
+                    self._panel.post({"type": "status", "message": message})
+            except Exception as exc:
+                self._panel.post({"type": "status", "message": str(exc)})
+
+
+if orca is not None:
     @orca.plugin
     class LayerlingPlugin(orca.base):
         def register_capabilities(self):
@@ -895,3 +1189,4 @@ if orca is not None:
                 ensure_designs_dir(storage_dir())
                 write_send_script()
             orca.register_capability(LayerlingPage)
+            orca.register_capability(LayerlingPanel)

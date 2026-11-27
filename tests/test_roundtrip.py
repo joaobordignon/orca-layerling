@@ -248,6 +248,7 @@ class FakeOrca(types.ModuleType):
 
         self.base = Base
         self.pages = SimpleNamespace(PagesPluginCapabilityBase=Page)
+        self.script = SimpleNamespace(ScriptPluginCapabilityBase=Base)
         self.plugin = lambda cls: cls
         self.request_permissions = lambda **kw: None
         self.register_capability = self.registered.append
