@@ -72,7 +72,7 @@ jobs:
           cl_path = pathlib.Path("CHANGELOG.md")
           if cl_path.exists():
               cl_text = cl_path.read_text(encoding="utf-8")
-              pattern = rf"^##\s+\[?v?{re.escape(tag_version)}\]?(?:\s+[-—–].*)?$\n(.*?)(?=^##\s+|\Z)"
+              pattern = rf"^##\s+\[?v?{re.escape(tag_version)}\]?(?:[ \t]+[-—–][^\n]*)?$\n(.*?)(?=^##\s+|\Z)"
               cm = re.search(pattern, cl_text, re.M | re.S)
               if cm:
                   changelog = cm.group(1).strip()
