@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createLayerlingHost } = require('../layerling_host.js');
+const { createLayerlingHost, decodeOfferBase64 } = require('../layerling_host.js');
 
 const editorOrigin = 'http://127.0.0.1:3000';
 
@@ -92,4 +92,46 @@ test('supports opaque origins, reset, and disposal', () => {
   host.dispose();
   emit('hello');
   assert.equal(replies.length, 1);
+});
+
+test('offers a file to the editor only when connected and ready reported offers: true', () => {
+  const { host, emit, replies } = setup();
+  const buf = new ArrayBuffer(4);
+
+  assert.equal(host.offer('part.stl', 'model/stl', buf), false);
+  emit('hello');
+  assert.equal(host.offer('part.stl', 'model/stl', buf), false);
+  emit('ready');
+  assert.equal(host.offer('part.stl', 'model/stl', buf), false);
+
+  emit('ready', { offers: true });
+  assert.equal(host.offer('', 'model/stl', buf), false);
+  assert.equal(host.offer('part.stl', 'model/stl', new ArrayBuffer(0)), false);
+  assert.equal(host.offer('part.stl', 'model/stl', new Uint8Array(4)), false);
+  assert.equal(replies.length, 1);
+
+  assert.equal(host.offer('part.stl', 'model/stl', buf), true);
+  assert.equal(replies.length, 2);
+  assert.deepEqual(replies[1], [
+    {
+      type: 'layerling:offer',
+      version: 1,
+      fileName: 'part.stl',
+      mediaType: 'model/stl',
+      size: 4,
+      data: buf,
+    },
+    editorOrigin,
+    [buf],
+  ]);
+
+  host.reset();
+  assert.equal(host.offer('part.stl', 'model/stl', buf), false);
+});
+
+test('decodes an offer across base64 chunks and preserves padding', () => {
+  const data = Buffer.alloc(32768, 255);
+  data[0] = 0;
+  data[data.length - 1] = 128;
+  assert.deepEqual(Buffer.from(decodeOfferBase64(data.toString('base64'))), data);
 });
