@@ -55,6 +55,15 @@ SEND_FORMATS = ("stl", "step", "obj")
 MODEL_EXTS = (".stl", ".step", ".stp", ".obj", ".3mf")  # watched in Downloads; .3mf only to explain the refusal
 PROJECT_3MF_TEXT = "3MF opens as a project in OrcaSlicer; send STL instead"
 MAX_MODEL_BYTES = 300 * 1024 * 1024
+MAX_OFFER_BYTES = 200 * 1024 * 1024
+OFFER_MEDIA_TYPES = {
+    ".stl": "model/stl",
+    ".3mf": "model/3mf",
+    ".obj": "model/obj",
+    ".step": "model/step",
+    ".stp": "model/step",
+}
+_editor_state = (None, False, False)
 POLL_SECONDS = 2.0
 
 TAB_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
@@ -546,6 +555,15 @@ let source = 'web', canSend = false, connected = false, waitTimer = null, handsh
 let host = null;
 
 const iframe = $('app');
+const reportEditor = () => {
+  if (hasOrca) post({ action: 'editor_state', connected, offers: connected && host?.offers() === true });
+};
+const disconnectEditor = () => {
+  connected = false;
+  reportEditor();
+};
+
+iframe.addEventListener('load', () => host?.frameLoaded());
 
 function createHost() {
   return createLayerlingHost({
@@ -553,11 +571,17 @@ function createHost() {
     onReady() {
       connected = true;
       clearTimeout(handshakeTimer);
-      info('Connected — use Export → Send to OrcaSlicer');
+      reportEditor();
+      info(canSend ? 'Connected — use Export → Send to OrcaSlicer' : NO_SEND_HINT);
       log('layerling answered the handshake');
     },
+    onDisconnect: disconnectEditor,
     onFile({ fileName, mediaType, size, data }) {
       if (!hasOrca) return;
+      if (!canSend) {
+        status(NO_SEND_TEXT);
+        return;
+      }
       status('Sending…');
       try {
         const bytes = new Uint8Array(data);
@@ -594,8 +618,8 @@ async function reachable(url) {
 async function load(next) {
   const sequence = ++loadSequence;
   source = sources[next] ? next : 'web';
-  connected = false;
   if (host) host.reset();
+  disconnectEditor();
   clearTimeout(waitTimer); clearTimeout(handshakeTimer);
   $('source').value = source;
   $('localurl').hidden = source !== 'local';
@@ -676,19 +700,36 @@ function init(msg) {
   $('auto').checked = !!msg.auto;
   $('autolabel').hidden = !canSend;
   $('start').hidden = !msg.hasApp;
-  // Without a way to send, no handshake: the editor then offers its normal download.
-  if (canSend && !host) host = createHost();
+  if (!host) host = createHost();
   if (canSend) log(`plugin ready; exports watched in ${msg.downloads}`);
   else { status(NO_SEND_TEXT); log('sending to the plate is not available on this system'); }
   load(msg.source);
 }
 
+function receiveOffer(msg) {
+  try {
+    if (host?.offers() && host.offer(msg.fileName, msg.mediaType, decodeOfferBase64(msg.base64))) {
+      return;
+    }
+  } catch (error) {
+    log('could not deliver offer: ' + error.message);
+  }
+  status('Offer unavailable — reconnect the editor and send again from Prepare', 'bad');
+}
+
 if (hasOrca) {
+  window.addEventListener('pagehide', () => {
+    if (host) host.reset();
+    disconnectEditor();
+  });
   orca.onMessage((msg) => {
     log('plugin → ' + JSON.stringify(msg).slice(0, 200));
     switch (msg.type) {
       case 'init':
         init(msg);
+        break;
+      case 'offer':
+        receiveOffer(msg);
         break;
       case 'new_export':
         log(`new export in Downloads: ${msg.file.name}`);
@@ -940,6 +981,7 @@ if orca is not None:
             return super().post_message(msg)
 
         def on_message(self, data):
+            global _editor_state
             if not isinstance(data, dict):
                 return
             action = data.get("action")
@@ -950,9 +992,13 @@ if orca is not None:
             print(f"[layerling] page → {log_summary(data)}", file=sys.stderr)
             try:
                 if action == "ready":
+                    _editor_state = (self, False, False)
                     self._start_watcher()
                     self.post_message(init_message(self._cfg(), getattr(self, "_downloads", None),
                                                    CAN_SEND, os.path.exists(LAYERLING_APP)))
+                elif action == "editor_state" and _editor_state[0] is self:
+                    connected = data.get("connected") is True
+                    _editor_state = (self, connected, connected and data.get("offers") is True)
                 elif action == "auto":
                     self._set_cfg(auto=bool(data.get("value")))
                 elif action == "source":
@@ -1135,7 +1181,28 @@ def copy_panel_download(source: Path, downloads: Path) -> Path:
 
 
 def offer_to_editor(path: Path) -> bool:
-    return False
+    page, connected, offers = _editor_state
+    media_type = OFFER_MEDIA_TYPES.get(path.suffix.lower())
+    if page is None or not connected or not offers or media_type is None:
+        return False
+    file_name = path.name
+    if len(file_name) > 120 or re.search(r'[/\\\x00-\x1f\x7f]', file_name):
+        return False
+    try:
+        with path.open("rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            if not 0 < size <= MAX_OFFER_BYTES:
+                return False
+            payload = source.read(size + 1)
+        if len(payload) != size:
+            return False
+        message = {
+            "type": "offer", "fileName": file_name, "mediaType": media_type,
+            "base64": base64.b64encode(payload).decode("ascii"),
+        }
+        return page.post_message(message) is not False
+    except (OSError, RuntimeError):
+        return False
 
 
 def panel_object_id(obj) -> str:
@@ -1225,7 +1292,7 @@ if orca is not None:
                     raise ValueError("This object has no model parts to export.")
                 write_binary_stl(path, meshes)
             if offer_to_editor(path):
-                return f"Offered {path.name} to layerling."
+                return "Sent to the layerling tab — open it and confirm"
             download = copy_panel_download(path, downloads_dir())
             return f"Saved to Downloads/{download.name}. In the layerling tab: Import → choose it."
 

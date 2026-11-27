@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import re
 import shutil
 import subprocess
@@ -58,6 +59,60 @@ class BuiltPluginTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_built_page_scripts_parse(self):
         node_check(self, self.built.page_html())
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_built_page_passes_offer_bytes_to_the_editor(self):
+        harness = r'''
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const context = vm.createContext({ assert, atob, setTimeout: () => 0, clearTimeout() {} });
+vm.runInContext(`
+  const posted = [], frameMessages = [], listeners = {};
+  const frame = {postMessage: (...args) => frameMessages.push(args)};
+  const frameElement = {contentWindow: frame, style: {}, addEventListener: (type, fn) => listeners[type] = fn};
+  const elements = {app: frameElement};
+  const document = {getElementById: id => elements[id] ??= {style: {}, textContent: ''}};
+  const window = {addEventListener: (type, fn) => listeners[type] = fn};
+  let receiveOrca;
+  const orca = {postMessage: msg => posted.push(msg), onMessage: fn => receiveOrca = fn};
+  function emit(type, extra = {}) {
+    listeners.message({
+      source: frame, origin: 'https://layerling.com',
+      data: {type: 'layerling:' + type, version: 1, ...extra},
+    });
+  }
+`, context);
+for (const script of scripts) vm.runInContext(script, context);
+vm.runInContext(`
+  receiveOrca({type: 'init', source: 'web', canSend: true});
+  emit('hello');
+  emit('ready');
+  assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: true, offers: false});
+  emit('ready', {offers: true});
+  assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: true, offers: true});
+  const offer = {type: 'offer', fileName: 'Bracket.stl', mediaType: 'model/stl', base64: 'AP+A'};
+  receiveOrca(offer);
+  const [message, origin, transfer] = frameMessages.at(-1);
+  assert.equal(message.type, 'layerling:offer');
+  assert.equal(message.version, 1);
+  assert.equal(message.fileName, offer.fileName);
+  assert.equal(message.mediaType, offer.mediaType);
+  assert.equal(message.size, 3);
+  assert.deepEqual([...new Uint8Array(message.data)], [0, 255, 128]);
+  assert.equal(transfer[0], message.data);
+  assert.equal(origin, 'https://layerling.com');
+  listeners.load();
+  assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: false, offers: false});
+  assert.equal(frameMessages.at(-1)[0].type, 'layerling:host');
+  const sent = frameMessages.length;
+  receiveOrca(offer);
+  assert.equal(frameMessages.length, sent);
+`, context);
+'''
+        proc = subprocess.run(["node", "-e", harness], input=json.dumps(scripts(self.built.page_html())),
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_built_file_still_works(self):
         self.assertEqual(self.built.validate_file_payload(

@@ -1,3 +1,4 @@
+import base64
 import os
 import struct
 import tempfile
@@ -103,6 +104,30 @@ class PanelTests(unittest.TestCase):
             self.assertTrue(plugin.is_panel_download(third, third.stat().st_mtime))
             self.assertEqual(plugin.newest_export(downloads), existing)
 
+    def test_offer_requires_connection_support_and_an_eligible_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Bracket.stl"
+            path.write_bytes(b"mesh")
+            messages = []
+            page = SimpleNamespace(post_message=messages.append)
+            for state in ((None, False, False), (page, False, True), (page, True, False)):
+                with self.subTest(state=state), patch.object(plugin, "_editor_state", state):
+                    self.assertFalse(plugin.offer_to_editor(path))
+            with patch.object(plugin, "_editor_state", (page, True, True)):
+                with patch.object(plugin, "MAX_OFFER_BYTES", 3):
+                    self.assertFalse(plugin.offer_to_editor(path))
+                self.assertFalse(plugin.offer_to_editor(path.with_suffix(".txt")))
+                self.assertFalse(plugin.offer_to_editor(path.with_name("missing.stl")))
+                empty = path.with_name("empty.stl")
+                empty.touch()
+                self.assertFalse(plugin.offer_to_editor(empty))
+                self.assertEqual(messages, [])
+                with patch.object(plugin, "MAX_OFFER_BYTES", 4):
+                    self.assertTrue(plugin.offer_to_editor(path))
+            self.assertEqual(messages, [{
+                "type": "offer", "fileName": "Bracket.stl", "mediaType": "model/stl", "base64": "bWVzaA==",
+            }])
+
     def test_html_has_both_sections(self):
         self.assertIn("<h2>From layerling</h2>", plugin.PANEL_HTML)
         self.assertIn("<h2>Send to layerling</h2>", plugin.PANEL_HTML)
@@ -153,6 +178,21 @@ class PanelTests(unittest.TestCase):
                 panel.on_message({"type": "export", "id": ""})
                 self.assertEqual((storage / "Downloads" / "Whole plate.3mf").read_bytes(), b"project")
                 self.assertIn("Saved to Downloads/Whole plate.3mf", messages[-1]["message"])
+                editor_messages = []
+                page = module.LayerlingPage()
+                with patch.object(page, "_start_watcher"), patch.object(page, "_cfg", return_value={}), \
+                     patch.object(page, "post_message", editor_messages.append, create=True):
+                    page.on_message({"action": "ready"})
+                    page.on_message({"action": "editor_state", "connected": True, "offers": True})
+                    panel.on_message({"type": "export", "id": ""})
+                    self.assertEqual(editor_messages[-1]["fileName"], "Whole plate.3mf")
+                    self.assertEqual(editor_messages[-1]["mediaType"], "model/3mf")
+                    self.assertEqual(base64.b64decode(editor_messages[-1]["base64"]), b"project")
+                    self.assertEqual(messages[-1]["message"], "Sent to the layerling tab — open it and confirm")
+                    self.assertFalse((storage / "Downloads" / "Whole plate (2).3mf").exists())
+                    page.on_message({"action": "editor_state", "connected": False, "offers": False})
+                    panel.on_message({"type": "export", "id": ""})
+                    self.assertTrue((storage / "Downloads" / "Whole plate (2).3mf").exists())
                 panel.on_close()
                 panel.on_message({"type": "refresh"})
                 self.assertEqual(messages[-1]["type"], "status")
