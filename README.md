@@ -8,12 +8,10 @@ straight onto the plate.
 
 orca-layerling is an OrcaSlicer Python plugin that runs the layerling editor in
 a plugin tab. The default source is layerling.com
-(`https://layerling.com/?editor=1&new=1`). A second source, "Local layerling",
+(`https://layerling.com/`, its start page). A second source, "Local layerling",
 points at a URL you set in the plugin config (default
-`http://127.0.0.1:47317/?editor=1&new=1`, the Omarchy app); a URL you set is
-used exactly as you wrote it. `&new=1` asks layerling to open a new, untitled,
-saved design (proposed upstream; a layerling without it ignores the parameter
-and opens an editor that does not keep the design). Once the editor and the tab complete the protocol v1
+`http://127.0.0.1:47317/`, the Omarchy app); a URL you set is used exactly as
+you wrote it. Once the editor and the tab complete the protocol v1
 handshake, **Export → Send to OrcaSlicer** in layerling transfers the exported
 STL or 3MF directly to the running OrcaSlicer, which places it on the plate. If
 layerling.com does not answer the handshake, the Downloads fallback can pick up
@@ -37,12 +35,8 @@ Publishing the plugin is described in [PUBLISHING.md](PUBLISHING.md).
 
 ## How to use
 
-Each time the tab loads the editor — opening the tab, the ⟳ reload button, or
-switching source — layerling starts a new design. Once layerling supports
-`&new=1`, your earlier designs are saved and listed on its start page; until
-then, export or save before reloading. (The tab cannot reopen the last
-design itself: the editor's address is on another origin, so the plugin cannot
-read it.)
+The tab opens layerling's start page. Create a new design or open one of
+yours; the tab connects once the editor is open.
 
 Open the layerling tab, design in the editor, open **Export**, choose the
 filename, format, and selection, then click **Send to OrcaSlicer**. STL is the

@@ -8,13 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- The tab opens a new design: the source URLs are now
-  `https://layerling.com/?editor=1&new=1` and
-  `http://127.0.0.1:47317/?editor=1&new=1`. Each load of the editor (opening the
-  tab, reload, switching source) starts a new, untitled design, saved once
-  layerling supports `&new=1` (proposed upstream); earlier designs are on
-  layerling's start page. A local URL set in the config is used
-  as written.
+- The tab opens layerling's start page (`https://layerling.com/`, local
+  default `http://127.0.0.1:47317/`): create or open a design there. Until the
+  editor connects, the status line says to open a design. A local URL set in
+  the config is used as written.
 
 ## [1.0.0] - 2026-11-27
 

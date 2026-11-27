@@ -32,16 +32,12 @@ except ImportError:  # imported outside OrcaSlicer (syntax check, tests)
     orca = None
 
 
-# ?editor=1 opens the design editor straight away instead of the start page;
-# &new=1 opens a new, saved, untitled design there (the editor's address then
-# becomes ?editor=1&project=<id>). Editors without &new=1 ignore it. Every load
-# of the iframe (opening the tab, reload, switching source) starts a new
-# design: the editor's address is cross-origin, so the tab cannot read the
-# project id to reopen it. Earlier designs are on layerling's start page.
-WEB_URL = "https://layerling.com/?editor=1&new=1"
-# The Omarchy layerling app serves the editor here while it runs. A local URL
+# The tab opens layerling's start page: the user creates or opens a design
+# there, and the editor says hello once a design is open.
+WEB_URL = "https://layerling.com/"
+# The Omarchy layerling app serves layerling here while it runs. A local URL
 # the user sets in the config is used exactly as written.
-DEFAULT_LOCAL_URL = "http://127.0.0.1:47317/?editor=1&new=1"
+DEFAULT_LOCAL_URL = "http://127.0.0.1:47317/"
 SOURCES = ("web", "local")
 DEFAULT_SOURCE = "web"
 LAYERLING_APP = "/usr/bin/layerling"
@@ -330,7 +326,7 @@ PAGE_HTML = r"""<!doctype html>
     </select>
     <input id="localurl" type="url" hidden required pattern="https?://.+" title="Address of your local layerling (Enter to load)">
     <label id="autolabel" title="Exports that land in Downloads go onto the plate (for a layerling without Send to OrcaSlicer)"><input type="checkbox" id="auto"> exports too</label>
-    <button id="reload" title="Reload layerling (starts a new design)">⟳</button>
+    <button id="reload" title="Reload layerling">⟳</button>
     <button id="logbtn" title="Show log">log</button>
   </div>
   <div class="stage">
@@ -393,13 +389,12 @@ function createHost() {
 }
 
 function noHandshake() {
-  // An editor without protocol v1 (layerling.com until it ships it) never says hello.
+  // The start page says nothing: the editor says hello once a design is open.
   if (connected || !canSend) return;
-  const where = source === 'web' ? 'layerling.com' : 'This layerling';
   info($('auto').checked
-    ? `${where} doesn't offer Send to OrcaSlicer yet — export (download) an STL or 3MF and it goes onto the plate.`
-    : `${where} doesn't offer Send to OrcaSlicer yet — turn on "exports too" to put downloaded exports onto the plate.`);
-  log('no handshake from the editor; using the Downloads fallback');
+    ? 'Create or open a design — Send to OrcaSlicer is in its Export window. Downloaded exports go onto the plate too.'
+    : 'Create or open a design — Send to OrcaSlicer is in its Export window.');
+  log('no handshake yet (start page, or a layerling without protocol v1)');
 }
 
 async function reachable(url) {

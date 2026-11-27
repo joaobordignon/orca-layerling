@@ -11,8 +11,8 @@ class ConfigTests(unittest.TestCase):
     def test_defaults_to_layerling_com(self):
         cfg = plugin.read_config({})
         self.assertEqual(cfg, {"source": "web", "local_url": plugin.DEFAULT_LOCAL_URL, "auto": False})
-        self.assertEqual(plugin.WEB_URL, "https://layerling.com/?editor=1&new=1")
-        self.assertEqual(plugin.DEFAULT_LOCAL_URL, "http://127.0.0.1:47317/?editor=1&new=1")
+        self.assertEqual(plugin.WEB_URL, "https://layerling.com/")
+        self.assertEqual(plugin.DEFAULT_LOCAL_URL, "http://127.0.0.1:47317/")
 
     def test_old_and_bad_values(self):
         self.assertEqual(plugin.read_config({"source": "home"})["source"], "local")
