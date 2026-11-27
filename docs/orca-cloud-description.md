@@ -1,5 +1,9 @@
-orca-layerling puts Layerling designs on the OrcaSlicer plate. Open the Layerling editor (it runs from layerling.com inside the plugin tab), export your model, and click **Send to OrcaSlicer** in the export window — the STL or 3MF is handed to the running OrcaSlicer over an opt-in postMessage handshake. If layerling.com does not answer the handshake, new STL, 3MF, STEP, or STP downloads are picked up from your Downloads folder instead.
+A tab in OrcaSlicer with the [layerling](https://layerling.com) editor: easy 3D CAD for 3D printing, right next to Prepare and Preview.
 
-Requires OrcaSlicer 2.5+ on Linux (first release). This is a community plugin: unofficial, not made by the layerling authors.
+Design your part, open **Export** in layerling and click **Send to OrcaSlicer**: the STL or 3MF you chose goes onto the plate of the running OrcaSlicer, with no download folder in between. Nothing leaves the editor until you click.
 
-Source: https://github.com/joaobordignon/orca-layerling
+- Needs OrcaSlicer 2.5 or newer on **Linux** (Windows and macOS are planned).
+- The editor runs from layerling.com; a local layerling server can be chosen instead.
+- Optional: "exports too" puts STL/3MF/STEP files that land in Downloads while the tab is open onto the plate (off by default).
+
+A community plugin, not made by the layerling authors. Source, issues and license (MIT): https://github.com/joaobordignon/orca-layerling

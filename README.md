@@ -1,12 +1,12 @@
 # orca-layerling
 
-Layerling tab for OrcaSlicer 2.5 on Linux, version 1.0.0. The tab frames the
-Layerling editor next to Prepare / Preview / Device and lets you send an export
+layerling tab for OrcaSlicer 2.5 on Linux, version 1.0.0. The tab frames the
+layerling editor next to Prepare / Preview / Device and lets you send an export
 straight onto the plate.
 
 ## What it is
 
-orca-layerling is an OrcaSlicer Python plugin that runs the Layerling editor in
+orca-layerling is an OrcaSlicer Python plugin that runs the layerling editor in
 a plugin tab. The default source is layerling.com
 (`https://layerling.com/?editor=1`). A second source, "Local layerling", points
 at a URL you set in the plugin config (default `http://127.0.0.1:47317/?editor=1`,
@@ -18,26 +18,23 @@ new exports instead (see Privacy).
 
 ## Install
 
-The plugin is a single file built by `python3 tools/build.py`, which inlines
-`layerling_host.js` and writes `dist/layerling_linux.py` (the file uploaded to
-Orca Cloud; `dist/` is git-ignored).
+**From Orca Cloud** (once published): in OrcaSlicer open the plugin browser,
+find **layerling**, subscribe and activate it, then approve its permissions.
+The listing link will be added here after the first release.
 
-From Orca Cloud: open OrcaSlicer → Plugins → Shared → +, upload
-`dist/layerling_linux.py` (v1.0.0) with `assets/icon.png`, then paste the
-listing text from `docs/orca-cloud-description.md`. Listing link placeholder:
-https://cloud.orcaslicer.com/plugins/joaobordignon/orca-layerling
+If you installed a copy by hand before, remove
+`~/.config/OrcaSlicer/orca_plugins/layerling-tab` first, or two layerling tabs
+load.
 
-If you installed by hand before subscribing, remove
-`~/.config/OrcaSlicer/orca_plugins/layerling-tab` first — otherwise the
-hand-installed copy and the cloud copy both load as two tabs.
+**By hand:** `./install.sh` builds the plugin and copies it into
+`~/.config/OrcaSlicer/orca_plugins/layerling-tab/`; restart OrcaSlicer and
+approve the permissions on first load.
 
-By hand: run `./install.sh` (it builds and copies the plugin into
-`~/.config/OrcaSlicer/orca_plugins/layerling-tab/`), then restart OrcaSlicer.
-Approve the plugin's permissions in OrcaSlicer on first load.
+Publishing the plugin is described in [PUBLISHING.md](PUBLISHING.md).
 
 ## How to use
 
-Open the Layerling tab, design in the editor, open **Export**, choose the
+Open the layerling tab, design in the editor, open **Export**, choose the
 filename, format, and selection, then click **Send to OrcaSlicer**. STL is the
 default; 3MF is also accepted (up to 300 MiB). The model lands on the plate in
 Prepare. With the Downloads fallback active, exports you save to Downloads are
@@ -51,17 +48,26 @@ and macOS support are tracked as GitHub issues, not shipped until tested.
 
 ## Permissions
 
-OrcaSlicer asks you to approve: filesystem read/read-write (staging files and
-the Downloads fallback), network HTTP (layerling.com), process and threading
-(D-Bus handoff to the running OrcaSlicer). Each is required for the
-send-to-plate flow and is not used for anything else.
+OrcaSlicer asks once for:
+
+- **read and write in the plugin's own data folder:** the tab icon, the staged
+  file and the small helper script that hands it to Orca;
+- **read your Downloads folder** (and `~/.config/user-dirs.dirs` to find it):
+  only for the optional "exports too" fallback;
+- **run fixed commands:** `find` to list Downloads, the helper script that
+  sends the staged file to the running OrcaSlicer over D-Bus, and
+  `/usr/bin/layerling` if that app is installed;
+- **one background thread** for the Downloads watcher.
+
+The editor page itself loads in the tab like any web page; the plugin asks for
+no network permission.
 
 ## Privacy
 
 Nothing leaves the editor without your click. Files are transferred only when
 you trigger the export, staged locally, and handed to the locally running
-OrcaSlicer over D-Bus. The tab only talks to layerling.com, the editor origin
-you open yourself. The Downloads fallback ("exports too") is off by default and
+OrcaSlicer over D-Bus. The tab shows layerling.com, or the local layerling
+server you chose. The Downloads fallback ("exports too") is off by default and
 only catches new exports that land in Downloads while the tab is open — never
 older files.
 
