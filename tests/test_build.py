@@ -84,7 +84,9 @@ vm.runInContext(`
   }
 `, context);
 for (const script of scripts) vm.runInContext(script, context);
-vm.runInContext(`
+// The checks run in a block: their consts stay local and cannot clash with the
+// page's global names in this shared context (Node 22 throws on such a clash).
+vm.runInContext(`{
   receiveOrca({type: 'init', source: 'web', canSend: true});
   emit('hello');
   emit('ready');
@@ -105,12 +107,10 @@ vm.runInContext(`
   listeners.load();
   assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: false, offers: false});
   assert.equal(frameMessages.at(-1)[0].type, 'layerling:host');
-  // Not "sent": the page declares a global function sent(), and a top-level
-  // const of the same name in this shared context is a SyntaxError (Node 22).
   const framesBefore = frameMessages.length;
   receiveOrca(offer);
   assert.equal(frameMessages.length, framesBefore);
-`, context);
+}`, context);
 '''
         proc = subprocess.run(["node", "-e", harness], input=json.dumps(scripts(self.built.page_html())),
                               capture_output=True, text=True)
