@@ -1,21 +1,25 @@
 # orca-layerling
 
-layerling tab for OrcaSlicer 2.5 on Linux, version 1.0.0. The tab frames the
-layerling editor next to Prepare / Preview / Device and lets you send an export
-straight onto the plate.
+layerling tab for OrcaSlicer 2.5 on Linux, version 1.0.0. The tab shows the
+layerling editor next to Prepare / Preview / Device, sends your designs
+straight onto the plate, and a panel in Prepare sends plate objects back to
+layerling.
+
+An unofficial community plugin, not made by the layerling authors.
 
 ## What it is
 
-orca-layerling is an OrcaSlicer Python plugin that runs the layerling editor in
-a plugin tab. The default source is layerling.com
-(`https://layerling.com/`, its start page). A second source, "Local layerling",
-points at a URL you set in the plugin config (default
-`http://127.0.0.1:47317/`, the Omarchy app); a URL you set is used exactly as
-you wrote it. Once the editor and the tab complete the protocol v1
-handshake, **Export → Send to OrcaSlicer** in layerling transfers the exported
-STL or 3MF directly to the running OrcaSlicer, which places it on the plate. If
-layerling.com does not answer the handshake, the Downloads fallback can pick up
-new exports instead (see Privacy).
+orca-layerling is an OrcaSlicer Python plugin with two parts:
+
+- **The layerling tab.** It opens layerling's start page
+  (`https://layerling.com/`), where you create a design or open one of yours.
+  A second source, "Local layerling", points at a URL you set in the tab (saved
+  in the plugin config; default `http://127.0.0.1:47317/`, the Omarchy app),
+  used exactly as you wrote it. Once a design is open, the editor and the tab
+  complete the embedding protocol v1 handshake and **Export → Send to
+  OrcaSlicer** puts the model on the plate.
+- **The layerling panel** in Prepare. It lists the objects that came from
+  layerling and sends other objects, or the whole plate, to layerling.
 
 ## Install
 
@@ -35,68 +39,115 @@ Publishing the plugin is described in [PUBLISHING.md](PUBLISHING.md).
 
 ## How to use
 
-The tab opens layerling's start page. Create a new design or open one of
-yours; the tab connects once the editor is open.
+1. Open the **layerling** tab and create or open a design on the start page.
+   The tab connects once the editor is open.
+2. In the editor, open **Export**, choose **STL** (STEP and OBJ work too), and
+   click **Send to OrcaSlicer**. Files up to 300 MiB are accepted. The model is
+   added to the plate as an object. 3MF is not sent: OrcaSlicer opens a single
+   3MF as a project, which replaces the plate, so the tab answers "3MF opens as
+   a project in OrcaSlicer; send STL instead".
+3. A toast over the editor says what happened (green: on the plate, blue:
+   updated, red: not sent), the status line repeats it, and an OrcaSlicer
+   notification appears in the 3D view. Open **Prepare** yourself: plugins
+   cannot switch tabs.
 
-Open the layerling tab, design in the editor, open **Export**, choose the
-filename, format, and selection, then click **Send to OrcaSlicer**. STL is the
-default; 3MF is also accepted (up to 300 MiB). The model lands on the plate in
-Prepare. With the Downloads fallback active, exports you save to Downloads are
-picked up automatically.
-
+The tab's bar also has the source selector, ⟳ to reload the editor, **exports
+too** (see below) and **log**, which shows every message between the editor,
+the tab and the plugin.
 
 ## Round trip: layerling ⇄ plate
 
-1. Design in the layerling tab, then **Export → Send to OrcaSlicer**. The status
-   line and an OrcaSlicer notification say it is on the plate. Open the
-   **Prepare** tab yourself: plugins cannot switch tabs.
-2. Slice and review.
-3. To change it, go back to the layerling tab, open the design from the start
-   page, edit it, and send it again. The tab says **Updated**. In Prepare,
+1. Send a design as above, then slice and review it.
+2. To change it, go back to the layerling tab, open the design from the start
+   page, edit it and send it again **with the same name**. Each design is kept
+   as one file in the plugin's `designs` folder under its export name, so the
+   file is updated and no copy is added; the tab says **Updated**. In Prepare,
    right-click the object → **More → Reload from disk** (or select it and press
-   Ctrl+Shift+R): the new version
-   replaces the old one and keeps its position, rotation and settings.
-   **Add another copy** puts a second object on the plate instead.
-   Each design is kept as one file in the plugin's `designs` folder, under its
-   export name, so keep the same name to update the same object.
-4. The **layerling panel** in Prepare (reopen it with the plugin's *Show
-   layerling panel* action) lists the objects that came from layerling and
-   marks the ones changed since they were loaded. **Send to layerling** saves an
-   object, or the whole plate as a 3MF, to Downloads; in the layerling tab, use
-   **Import** and choose it.
-5. Opening a plate object straight in the editor needs a layerling update that
-   is not available yet.
+   Ctrl+Shift+R): the new version replaces the old one and keeps its position,
+   rotation and settings. **Add another copy** puts a second object on the
+   plate instead.
+3. The **layerling panel** in Prepare opens by itself; reopen it with the
+   plugin's *Show layerling panel* action.
+   - **From layerling** lists the objects that came from layerling and marks
+     the ones changed in layerling since they were loaded.
+   - **Send to layerling** sends another object (as STL, with its position,
+     rotation and scale applied) or the whole plate (as 3MF).
+     - **Straight into the editor** only when the editor supports the drafted
+       offer message, a layerling change that is **not on layerling.com yet**.
+       The editor then asks before opening anything.
+     - **Otherwise it is saved to Downloads** under a name without spaces
+       (`whole-plate.3mf`, `testcube.stl`; a clash gets `-2`, `-3`). The panel
+       shows the full path with **Copy full path**, and the tab's top bar shows
+       it with **Copy path** and **How to import**. To import it:
+       1. In the layerling tab, open **Import**.
+       2. Click "click to choose from your computer".
+       3. In the file window press **Ctrl+L**, paste the full path (Ctrl+V) and
+          press Enter.
+
+       The full path is needed: inside OrcaSlicer, layerling's file window does
+       not list STL/3MF files, a path starting with `~` does not open, and
+       dragging a file into the tab does not work.
+   - **Recent files for layerling** lists the last five files saved this way
+     that still exist, each with Copy full path.
+   - **Quick guide** sums this up. The footer links to layerling.com, its GitHub
+     repository and guide, and to layerling's GitHub Sponsors and Ko-fi pages;
+     they open in your browser (if that fails, the panel shows the link to copy).
+
+## Downloads fallback ("exports too")
+
+For a layerling without Send to OrcaSlicer: with **exports too** ticked in the
+tab, new STL, STEP or OBJ files that land in your Downloads folder after the
+tab was opened go onto the plate the same way. It is off by default and
+remembered. Files the panel saved for layerling are never picked up, and a 3MF
+is refused as above. The Downloads folder is found with `xdg-user-dir
+DOWNLOAD`, then `$XDG_DOWNLOAD_DIR`, then `~/Downloads`.
 
 ## Linux only for now
 
-The first release is Linux only. On other systems the tab shows a notice, the
-editor stays usable, and you can transfer files by hand via Downloads. Windows
-and macOS support are tracked as GitHub issues, not shipped until tested.
+The first release is Linux only. On other systems the tab shows "Sending to the
+plate works on Linux for now", the editor stays usable, and you can move files
+by hand. Windows and macOS support are tracked as GitHub issues, not shipped
+until tested.
 
 ## Permissions
 
-OrcaSlicer asks once for:
+OrcaSlicer asks once, when the plugin loads, for:
 
-- **read and write in the plugin's own data folder:** the tab icon, the staged
-  file and the small helper script that hands it to Orca;
-- **read your Downloads folder** (and `~/.config/user-dirs.dirs` to find it):
-  only for the optional "exports too" fallback;
-- **run fixed commands:** `find` to list Downloads, the helper script that
-  sends the staged file to the running OrcaSlicer over D-Bus, and
-  `/usr/bin/layerling` if that app is installed;
-- **one background thread** for the Downloads watcher.
+- **read and write in the plugin's data folder** (the folder OrcaSlicer gives
+  the plugin):
+  - the tab icon and `send_to_orca.sh`, the helper that hands a file to the
+    running OrcaSlicer over D-Bus;
+  - `send_path.txt`, which tells that helper which file to send, so the command
+    itself never changes;
+  - `designs/`, one file per design you sent;
+  - `outbox/`, the panel's exports before they go to layerling or Downloads.
+- **write in your Downloads folder:** the panel's copies for layerling's
+  Import (new files only, never overwriting).
+- **read your Downloads folder:** only for the "exports too" fallback.
+- **run fixed commands** (exactly these command lines, nothing else):
+  - `xdg-open` with each of the five panel links (layerling.com, GitHub, the
+    guide, GitHub Sponsors, Ko-fi);
+  - `find` to list Downloads for the fallback;
+  - `/bin/sh <data folder>/send_to_orca.sh <OrcaSlicer>` to hand a file to the
+    running OrcaSlicer;
+  - `xdg-user-dir DOWNLOAD`, if installed, to find the Downloads folder;
+  - `/usr/bin/layerling`, if that app is installed, for **Start layerling**.
+- **background threads** for the Downloads watcher, for writing and sending
+  files without freezing OrcaSlicer, and for opening links.
 
 The editor page itself loads in the tab like any web page; the plugin asks for
 no network permission.
 
 ## Privacy
 
-Nothing leaves the editor without your click. Files are transferred only when
-you trigger the export, staged locally, and handed to the locally running
-OrcaSlicer over D-Bus. The tab shows layerling.com, or the local layerling
-server you chose. The Downloads fallback ("exports too") is off by default and
-only catches new exports that land in Downloads while the tab is open — never
-older files.
+Nothing leaves the editor without your click: a file moves only when you send
+it from the editor's Export window or from the panel. It is written to the
+plugin's data folder (or Downloads, for layerling's Import) and handed to the
+OrcaSlicer running on your computer over D-Bus. The tab shows layerling.com, or
+the local layerling server you chose. The panel remembers the paths of the last
+five files it saved for layerling in the plugin config. The Downloads fallback
+("exports too") is off by default and only catches new files that land in
+Downloads after the tab was opened, never older files.
 
 ## Development
 
@@ -112,7 +163,7 @@ Tests:
 
 ```sh
 python3 -m unittest discover -s tests
-node --test tests/host.test.js
+node --test tests/
 ```
 
 Run the same tests against the built file:
