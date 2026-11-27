@@ -46,8 +46,14 @@ DEFAULT_SOURCE = "web"
 LAYERLING_APP = "/usr/bin/layerling"
 # The D-Bus hand-off and the find(1) listing below are Linux-only for now.
 CAN_SEND = sys.platform.startswith("linux")
-MODEL_EXTS = (".stl", ".3mf", ".step", ".stp")
-SEND_FORMATS = ("stl", "3mf")
+# Formats OrcaSlicer adds to the plate as objects when handed one file
+# (Plater::load_files, LoadFilesType::SingleOther -> LoadStrategy::LoadModel,
+# OrcaSlicer 2.5.2). A single 3MF goes to open_3mf_file instead: it replaces
+# the plate and becomes the project file, so Ctrl+S would overwrite the
+# design. 3MF is therefore refused, also from Downloads.
+SEND_FORMATS = ("stl", "step", "obj")
+MODEL_EXTS = (".stl", ".step", ".stp", ".obj", ".3mf")  # watched in Downloads; .3mf only to explain the refusal
+PROJECT_3MF_TEXT = "3MF opens as a project in OrcaSlicer; send STL instead"
 MAX_MODEL_BYTES = 300 * 1024 * 1024
 POLL_SECONDS = 2.0
 
@@ -107,19 +113,42 @@ _panel_downloads: dict[Path, float] = {}
 _panel_downloads_lock = threading.Lock()
 
 
-def downloads_dir() -> Path:
-    """XDG download folder, read from user-dirs.dirs (no subprocess needed)."""
+XDG_USER_DIR = "/usr/bin/xdg-user-dir"
+_downloads: list[Path] = []
+
+
+def xdg_download_command() -> list[str]:
+    return [XDG_USER_DIR, "DOWNLOAD"]
+
+
+def find_downloads_dir() -> Path:
+    """The user's download folder: xdg-user-dir, then $XDG_DOWNLOAD_DIR, then ~/Downloads.
+
+    user-dirs.dirs is not read: Orca's audit denies every path containing
+    "config", whatever is declared.
+    """
     home = Path.home()
-    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "user-dirs.dirs"
-    try:
-        for line in cfg.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line.startswith("XDG_DOWNLOAD_DIR="):
-                value = line.split("=", 1)[1].strip().strip('"')
-                return Path(value.replace("$HOME", str(home)))
-    except OSError:
-        pass
+    if os.path.exists(XDG_USER_DIR):
+        try:
+            out = subprocess.run(xdg_download_command(), capture_output=True, text=True, timeout=5).stdout.strip()
+            folder = Path(out)
+            # Without a DOWNLOAD entry xdg-user-dir answers $HOME.
+            if out and folder.is_absolute() and folder != home and folder.is_dir():
+                return folder
+        except Exception:
+            pass
+    value = os.environ.get("XDG_DOWNLOAD_DIR", "").replace("$HOME", str(home))
+    if value and Path(value).is_absolute() and Path(value).is_dir():
+        return Path(value)
     return home / "Downloads"
+
+
+def downloads_dir() -> Path:
+    # Found once, while loading (register_capabilities declares it), and kept:
+    # the permissions name this folder, and nothing is run for it later.
+    if not _downloads:
+        _downloads.append(find_downloads_dir())
+    return _downloads[0]
 
 
 # Where orca.host.plugin.storage() answers (seen in plugins installed from
@@ -285,15 +314,33 @@ def describe(path: Path | None) -> dict | None:
     return {"name": path.name, "path": str(path), "size": st.st_size, "mtime": st.st_mtime}
 
 
+def refuse_project_3mf(file_name: str) -> None:
+    if str(file_name).lower().rstrip(" .").endswith(".3mf"):
+        raise ValueError(PROJECT_3MF_TEXT)
+
+
+def log_summary(msg) -> str:
+    """A message for the log: file contents shortened to their length."""
+    if isinstance(msg, dict) and isinstance(msg.get("base64"), str):
+        msg = {**msg, "base64": f"<{len(msg['base64'])} chars>"}
+    try:
+        text = json.dumps(msg, ensure_ascii=False, default=str)
+    except Exception:
+        text = repr(msg)
+    return text[:300]
+
+
 def validate_file_payload(data: dict) -> tuple[str, str, bytes]:
     """Validate an export from the page before it reaches the staging file."""
     name = data.get("fileName")
     if not isinstance(name, str) or not isinstance(data.get("mediaType"), str):
         raise ValueError("invalid file metadata")
+    refuse_project_3mf(name)
     basename = name.replace("\\", "/").rsplit("/", 1)[-1]
     _, dot, extension = basename.rpartition(".")
-    ext = dot + extension.lower()
-    if not dot or extension.lower() not in SEND_FORMATS:
+    extension = "step" if extension.lower() == "stp" else extension.lower()
+    ext = dot + extension
+    if not dot or extension not in SEND_FORMATS:
         raise ValueError(f"unexpected file extension {ext!r}")
 
     size = data.get("size")
@@ -317,6 +364,7 @@ def export_design_name(data: dict) -> str:
     name = data.get("fileName")
     if not isinstance(name, str):
         raise ValueError("invalid file metadata")
+    refuse_project_3mf(name)
     safe = safe_design_name(name)
     if Path(safe).suffix[1:] not in SEND_FORMATS:
         raise ValueError(f"unexpected file extension {Path(safe).suffix!r}")
@@ -457,7 +505,7 @@ PAGE_HTML = r"""<!doctype html>
 <body>
   <div class="bar">
     <b>layerling</b>
-    <span id="info" title="STL is the default. A 3MF can open as a project and replace the plate.">Connecting…</span>
+    <span id="info" title="Send STL (STEP and OBJ work too): it is added to the plate as an object. 3MF is not sent: OrcaSlicer opens it as a project, which replaces the plate.">Connecting…</span>
     <span id="status"></span>
     <button id="addcopy" hidden title="Put one more copy of this design on the plate">Add another copy</button>
     <select id="source" title="Which layerling to show">
@@ -483,6 +531,7 @@ PAGE_HTML = r"""<!doctype html>
   <pre id="log"></pre>
 <script>__HOST_MODULE__</script>
 <script>
+const PROJECT_3MF_TEXT = __PROJECT_3MF_TEXT__;
 const NO_SEND_TEXT = 'Sending to the plate works on Linux for now';
 const NO_SEND_HINT = 'Export (download) from layerling, then open the file in OrcaSlicer.';
 const HANDSHAKE_MS = 10000;
@@ -606,6 +655,21 @@ $('addcopy').onclick = () => {
   post({ action: 'add_copy', name: $('addcopy').dataset.name });
 };
 
+// Everything the editor says, for the log panel and Orca's log; file data as its size only.
+window.addEventListener('message', (event) => {
+  const m = event.data;
+  if (event.source !== iframe.contentWindow || !m || typeof m.type !== 'string' || !m.type.startsWith('layerling:')) return;
+  let text = `editor → ${m.type}`;
+  if (m.fileName !== undefined) text += ` ${m.fileName}`;
+  if (m.size !== undefined) text += ` (${m.size} bytes)`;
+  log(text);
+  if (hasOrca) orca.postMessage({ action: 'log', text });
+  // The host module ignores formats it did not offer; say why for a 3MF.
+  if (m.type === 'layerling:file' && typeof m.fileName === 'string' && /\.3mf$/i.test(m.fileName)) {
+    status(PROJECT_3MF_TEXT, 'bad');
+  }
+});
+
 function init(msg) {
   sources = msg.sources || sources;
   canSend = !!msg.canSend;
@@ -621,6 +685,7 @@ function init(msg) {
 
 if (hasOrca) {
   orca.onMessage((msg) => {
+    log('plugin → ' + JSON.stringify(msg).slice(0, 200));
     switch (msg.type) {
       case 'init':
         init(msg);
@@ -664,6 +729,7 @@ def host_module() -> str:
 def page_html() -> str:
     return (PAGE_HTML.replace("__SOURCES__", json.dumps({"web": WEB_URL, "local": DEFAULT_LOCAL_URL}))
             .replace("__SEND_FORMATS__", json.dumps(SEND_FORMATS))
+            .replace("__PROJECT_3MF_TEXT__", json.dumps(PROJECT_3MF_TEXT))
             .replace("__MAX_MODEL_BYTES__", str(MAX_MODEL_BYTES))
             .replace("__HOST_MODULE__", host_module()))
 
@@ -675,16 +741,17 @@ def permissions(can_send: bool = CAN_SEND) -> dict:
     # Orca grants trees with a trailing /*. The panel's export names and
     # collision suffixes depend on the plate and Downloads at export time.
     outbox = str(storage / "outbox" / "*")
-    user_dirs = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs"
     perms = {
         "fs_readwrite": [str(storage), str(storage / "*"), outbox, str(downloads / "*")],
-        "fs_read": [outbox, str(user_dirs)],
+        "fs_read": [outbox],
     }
     if not can_send:
         return perms
     designs = designs_dir(storage)
     perms["fs_readwrite"] += [str(designs), str(designs / "*"), str(send_path_file())]
     process = [repr(list_command(downloads)), repr(send_command())]
+    if os.path.exists(XDG_USER_DIR):
+        process.append(repr(xdg_download_command()))
     if os.path.exists(LAYERLING_APP):
         process.append(repr(start_layerling_command()))
     perms["fs_read"].extend([str(downloads), str(downloads / "*")])
@@ -832,7 +899,11 @@ if orca is not None:
 
         def _send_download(self, source: Path) -> None:
             name = safe_design_name(source.name)
-            if Path(name).suffix not in (".stl", ".3mf", ".step"):
+            if Path(name).suffix == ".3mf":
+                self.post_message({"type": "sent", "ok": False, "name": name,
+                                   "error": f"{name}: {PROJECT_3MF_TEXT}"})
+                return
+            if Path(name).suffix[1:] not in SEND_FORMATS:
                 return
             updated = self._on_plate(design_path(storage_dir(), name))
 
@@ -863,10 +934,20 @@ if orca is not None:
             except Exception as exc:
                 self.post_message({"type": "started", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
+        def post_message(self, msg):
+            # Everything the tab is told also goes to Orca's log.
+            print(f"[layerling] → page: {log_summary(msg)}", file=sys.stderr)
+            return super().post_message(msg)
+
         def on_message(self, data):
             if not isinstance(data, dict):
                 return
             action = data.get("action")
+            if action == "log":
+                # The page's own log lines (e.g. what the editor sent).
+                print(f"[layerling] page: {str(data.get('text'))[:300]}", file=sys.stderr)
+                return
+            print(f"[layerling] page → {log_summary(data)}", file=sys.stderr)
             try:
                 if action == "ready":
                     self._start_watcher()

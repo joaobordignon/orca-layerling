@@ -56,9 +56,13 @@ class DesignPathTests(unittest.TestCase):
 
     def test_export_design_name_checks_extension_only(self):
         self.assertEqual(plugin.export_design_name({"fileName": "x/Bracket.STL"}), "Bracket.stl")
-        for bad in ("a.step", "a.zip", "a", None):
+        self.assertEqual(plugin.export_design_name({"fileName": "Part.STP"}), "Part.step")
+        self.assertEqual(plugin.export_design_name({"fileName": "Part.obj"}), "Part.obj")
+        for bad in ("a.zip", "a", None):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 plugin.export_design_name({"fileName": bad})
+        with self.assertRaisesRegex(ValueError, "3MF opens as a project"):
+            plugin.export_design_name({"fileName": "Cube.3mf"})
 
     def test_ensure_designs_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
