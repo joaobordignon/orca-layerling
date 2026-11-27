@@ -2,7 +2,10 @@ import base64
 import unittest
 from unittest.mock import patch
 
-from layerling_tab import page_html, validate_file_payload
+from plugin_under_test import plugin
+
+page_html = plugin.page_html
+validate_file_payload = plugin.validate_file_payload
 
 
 def export_payload(**changes):
@@ -35,9 +38,9 @@ class FilePayloadTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_file_payload(export_payload(base64=value))
 
-    @patch("layerling_tab.MAX_MODEL_BYTES", 4)
+    @patch.object(plugin, "MAX_MODEL_BYTES", 4)
     def test_rejects_invalid_size_before_decoding(self):
-        with patch("layerling_tab.base64.b64decode") as decode:
+        with patch.object(plugin.base64, "b64decode") as decode:
             for size in (0, -1, 5, True, 4.0, "4"):
                 with self.subTest(size=size), self.assertRaises(ValueError):
                     validate_file_payload(export_payload(size=size))
