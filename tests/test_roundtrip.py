@@ -179,7 +179,7 @@ class SendScriptTests(unittest.TestCase):
 class TextTests(unittest.TestCase):
     def test_sent_texts(self):
         self.assertEqual(plugin.sent_text("Bracket.stl", True),
-                         "Updated Bracket.stl — in Prepare, right-click it → Reload from disk")
+                         "Updated Bracket.stl — in Prepare, right-click it → More → Reload from disk")
         self.assertEqual(plugin.sent_text("Bracket.stl", False),
                          "On the plate: Bracket.stl — open the Prepare tab")
 
@@ -190,30 +190,59 @@ class TextTests(unittest.TestCase):
         self.assertIn("action: 'add_copy', name:", html)
         self.assertIn("action: 'send_download', path: msg.file.path", html)
         self.assertIn("status(msg.text, 'ok')", html)
+        self.assertIn('<div id="toast" role="status" aria-live="polite" hidden>', html)
+        self.assertIn('<button id="toast-close" title="Close" aria-label="Close">×</button>', html)
+        self.assertIn("const TOAST_MS = 8000;", html)
+        self.assertIn("toast(msg.text, msg.updated ? 'updated' : 'added');", html)
+        self.assertIn("toast(`Not sent: ${msg.error}`, 'failed');", html)
+        for kind, colour in (("added", "#1e8e3e"), ("updated", "#1a73e8"), ("failed", "#d93025")):
+            self.assertIn(f"#toast.{kind} {{ background: {colour}; }}", html)
+
+    def test_notify_texts(self):
+        self.assertEqual(plugin.notify_text("TestCube.stl", True),
+                         "TestCube.stl changed in layerling — right-click it → More → Reload from disk")
+        self.assertEqual(plugin.notify_text("TestCube.stl", False), "TestCube.stl from layerling is on the plate")
+
+    def test_reload_wording_everywhere(self):
+        for text in (plugin.sent_text("A.stl", True), plugin.notify_text("A.stl", True)):
+            self.assertIn("right-click it → More → Reload from disk", text)
+        source = PATH.read_text(encoding="utf-8")
+        self.assertNotIn("right-click it → Reload from disk", source)
+        self.assertNotIn("right-click → Reload from disk", source)
+        self.assertIn("then here right-click it → More → Reload from disk", source)
+
+    def test_notification_level(self):
+        both = SimpleNamespace(ImportantNotificationLevel="important", RegularNotificationLevel="regular")
+        self.assertEqual(plugin.notification_level(SimpleNamespace(NotificationLevel=both)), "important")
+        regular = SimpleNamespace(RegularNotificationLevel="regular")
+        self.assertEqual(plugin.notification_level(SimpleNamespace(NotificationLevel=regular)), "regular")
+        # export_values() also puts the values on orca.host.ui itself.
+        self.assertEqual(plugin.notification_level(SimpleNamespace(ImportantNotificationLevel="flat")), "flat")
+        self.assertEqual(plugin.notification_level(
+            SimpleNamespace(NotificationLevel=regular, ImportantNotificationLevel="flat-important")), "flat-important")
+        self.assertIsNone(plugin.notification_level(SimpleNamespace()))
+        self.assertIsNone(plugin.notification_level(None))
 
     def test_notify(self):
         pushed = []
-        levels = SimpleNamespace(RegularNotificationLevel="regular")
+        levels = SimpleNamespace(ImportantNotificationLevel="important", RegularNotificationLevel="regular")
         ui = SimpleNamespace(NotificationLevel=levels, push_notification=lambda *a: pushed.append(a))
         with patch.object(plugin, "orca", SimpleNamespace(host=SimpleNamespace(ui=ui))):
-            self.assertTrue(plugin.notify("hello"))
-        self.assertEqual(pushed, [("regular", "hello")])
-        # export_values() also puts the levels on the module itself.
-        ui = SimpleNamespace(RegularNotificationLevel="flat", push_notification=lambda *a: pushed.append(a))
-        with patch.object(plugin, "orca", SimpleNamespace(host=SimpleNamespace(ui=ui))):
-            self.assertTrue(plugin.notify("again"))
-        self.assertEqual(pushed[-1], ("flat", "again"))
-        for orca in (None, SimpleNamespace(host=SimpleNamespace(ui=SimpleNamespace())),
-                     SimpleNamespace(host=SimpleNamespace(ui=SimpleNamespace(push_notification=print)))):
+            self.assertEqual(plugin.notify("hello"), "")
+        self.assertEqual(pushed, [("important", "hello")])
+        for orca, why in ((None, "no orca.host.ui.push_notification"),
+                          (SimpleNamespace(host=SimpleNamespace(ui=SimpleNamespace())), "no orca.host.ui.push_notification"),
+                          (SimpleNamespace(host=SimpleNamespace(ui=SimpleNamespace(push_notification=print))),
+                           "no NotificationLevel")):
             with self.subTest(orca=orca), patch.object(plugin, "orca", orca):
-                self.assertFalse(plugin.notify("x"))
+                self.assertIn(why, plugin.notify("x"))
 
         def boom(*a):
             raise RuntimeError("OrcaSlicer is closing")
         ui = SimpleNamespace(NotificationLevel=levels, push_notification=boom)
         with patch.object(plugin, "orca", SimpleNamespace(host=SimpleNamespace(ui=ui))), \
              patch("sys.stderr"):
-            self.assertFalse(plugin.notify("x"))
+            self.assertEqual(plugin.notify("x"), "RuntimeError: OrcaSlicer is closing")
 
 
 class FakeOrca(types.ModuleType):
@@ -259,8 +288,9 @@ class FakeOrca(types.ModuleType):
         self.host = SimpleNamespace(
             model=model,
             plugin=SimpleNamespace(storage=lambda: str(storage)),
-            ui=SimpleNamespace(NotificationLevel=SimpleNamespace(RegularNotificationLevel="regular"),
-                               push_notification=lambda level, text: orca.pushed.append(text)),
+            ui=SimpleNamespace(NotificationLevel=SimpleNamespace(RegularNotificationLevel="regular",
+                                                                 ImportantNotificationLevel="important"),
+                               push_notification=lambda level, text: orca.pushed.append((level, text))),
         )
 
 
@@ -309,12 +339,12 @@ class PageCapabilityTests(unittest.TestCase):
         self.orca.objects = [SimpleNamespace(name="Bracket", input_file=str(design))]
         msg = self.send(self.export(b"v2"))
         self.assertEqual((msg["ok"], msg["updated"]), (True, True))
-        self.assertEqual(msg["text"], "Updated Bracket.stl — in Prepare, right-click it → Reload from disk")
+        self.assertEqual(msg["text"], "Updated Bracket.stl — in Prepare, right-click it → More → Reload from disk")
         self.assertEqual(self.handed, [design])  # no second copy
         self.assertEqual(design.read_bytes(), b"v2")
         self.assertEqual(self.orca.pushed, [
-            "On the plate: Bracket.stl — open the Prepare tab",
-            "Updated Bracket.stl — in Prepare, right-click it → Reload from disk",
+            ("important", "Bracket.stl from layerling is on the plate"),
+            ("important", "Bracket.stl changed in layerling — right-click it → More → Reload from disk"),
         ])
         self.assertTrue(all(t is self.orca.ui_thread for t in self.orca.model_reads))
 
@@ -322,6 +352,16 @@ class PageCapabilityTests(unittest.TestCase):
         self.assertEqual((msg["ok"], msg["updated"]), (True, False))
         self.assertEqual(self.handed, [design, design])
         self.assertEqual(design.read_bytes(), b"v2")
+
+    def test_notification_error_goes_to_the_page_log(self):
+        def boom(level, text):
+            raise RuntimeError("OrcaSlicer is closing")
+        self.orca.host.ui.push_notification = boom
+        with patch("sys.stderr"):
+            msg = self.send(self.export(b"v1"))
+        self.assertTrue(msg["ok"])
+        self.assertIn({"type": "log", "text": "OrcaSlicer notification not shown: RuntimeError: OrcaSlicer is closing"},
+                      self.page.messages)
 
     def test_bad_resend_keeps_the_file_on_the_plate(self):
         design = self.storage / "designs" / "Bracket.stl"

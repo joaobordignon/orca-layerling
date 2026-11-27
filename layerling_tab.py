@@ -192,7 +192,8 @@ def storage_dir() -> Path:
 # One file per design
 # ------------------------------------------------------------------
 # Every send of the same design writes the same file, so the object Orca
-# loaded from it can be replaced in place with Reload from disk, which re-reads
+# loaded from it can be replaced in place with Reload from disk (OrcaSlicer
+# 2.5.2: right-click → More → Reload from disk, or Ctrl+Shift+R), which re-reads
 # volume.source.input_file and keeps position, rotation, scale and settings.
 
 DESIGN_NAME_MAX = 80
@@ -270,8 +271,15 @@ def is_on_plate(model, storage, path) -> bool:
 
 def sent_text(name: str, updated: bool) -> str:
     if updated:
-        return f"Updated {name} — in Prepare, right-click it → Reload from disk"
+        return f"Updated {name} — in Prepare, right-click it → More → Reload from disk"
     return f"On the plate: {name} — open the Prepare tab"
+
+
+def notify_text(name: str, updated: bool) -> str:
+    """The OrcaSlicer notification, shown in the 3D view of Prepare."""
+    if updated:
+        return f"{name} changed in layerling — right-click it → More → Reload from disk"
+    return f"{name} from layerling is on the plate"
 
 
 def list_command(folder: Path) -> list[str]:
@@ -454,28 +462,43 @@ def hand_to_orca(model_path: Path) -> tuple[bool, str]:
     return True, "D-Bus"
 
 
-def notify(text: str) -> bool:
-    """Show text as an OrcaSlicer notification in the 3D view, if this Orca can.
+def notification_level(ui):
+    """ImportantNotificationLevel (stays until closed), else Regular (fades), else None.
+
+    The enum is orca.host.ui.NotificationLevel; export_values() also puts
+    the values on orca.host.ui itself (PluginHostUi.cpp, OrcaSlicer 2.5.2).
+    """
+    levels = getattr(ui, "NotificationLevel", None)
+    for name in ("ImportantNotificationLevel", "RegularNotificationLevel"):
+        for owner in (levels, ui):
+            level = getattr(owner, name, None)
+            if level is not None:
+                return level
+    return None
+
+
+def notify(text: str) -> str:
+    """Show text as an OrcaSlicer notification in the 3D view. Returns "" or why not.
 
     push_notification marshals itself onto the UI thread and waits for it
     (run_on_ui_blocking in OrcaSlicer 2.5's PluginHostUi.cpp), so a worker
-    thread may call it.
+    thread may call it. Orca does not log a plugin's stderr, so the caller
+    shows the reason in the page log.
     """
     ui = getattr(getattr(orca, "host", None), "ui", None)
     push = getattr(ui, "push_notification", None)
     if push is None:
-        return False
-    level = getattr(getattr(ui, "NotificationLevel", None), "RegularNotificationLevel", None)
+        return "this OrcaSlicer has no orca.host.ui.push_notification"
+    level = notification_level(ui)
     if level is None:
-        level = getattr(ui, "RegularNotificationLevel", None)
-    if level is None:
-        return False
+        return "this OrcaSlicer has no NotificationLevel"
     try:
         push(level, text)
-        return True
+        return ""
     except Exception as exc:
-        print(f"[layerling] notification failed: {exc}", file=sys.stderr)
-        return False
+        error = f"{type(exc).__name__}: {exc}"
+        print(f"[layerling] notification failed: {error}", file=sys.stderr)
+        return error
 
 
 # ------------------------------------------------------------------
@@ -506,6 +529,12 @@ PAGE_HTML = r"""<!doctype html>
   #status.ok { color: var(--ok); } #status.bad { color: var(--bad); }
   .stage { flex: 1; position: relative; min-height: 0; }
   iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+  #toast { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10; max-width: min(640px, calc(100% - 32px));
+           display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px 10px 16px; border-radius: 8px; color: #fff;
+           font-size: 14px; font-weight: 500; box-shadow: 0 6px 24px rgba(0, 0, 0, .35); }
+  #toast.added { background: #1e8e3e; } #toast.updated { background: #1a73e8; } #toast.failed { background: #d93025; }
+  #toast button { flex: none; padding: 0 6px; border: 0; background: transparent; color: inherit; font-size: 18px; line-height: 1.2; }
+  #toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #down { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 16px; }
   #down p { margin: 0; max-width: 46ch; color: var(--muted); }
   #log { flex: none; max-height: 7em; overflow: auto; margin: 0; padding: 4px 10px; font: 11px/1.4 ui-monospace, monospace; color: var(--muted); border-top: 1px solid #343942; display: none; }
@@ -527,6 +556,7 @@ PAGE_HTML = r"""<!doctype html>
     <button id="logbtn" title="Show log">log</button>
   </div>
   <div class="stage">
+    <div id="toast" role="status" aria-live="polite" hidden><span id="toast-text"></span><button id="toast-close" title="Close" aria-label="Close">×</button></div>
     <iframe id="app" allow="clipboard-read; clipboard-write; fullscreen"
             sandbox="allow-scripts allow-same-origin allow-downloads allow-forms allow-popups allow-modals"></iframe>
     <div id="down">
@@ -660,13 +690,34 @@ $('useweb').onclick = () => { post({ action: 'source', value: 'web' }); load('we
 $('logbtn').onclick = () => { const l = $('log'); l.style.display = l.style.display === 'block' ? 'none' : 'block'; };
 window.addEventListener('error', (e) => log('page error: ' + e.message));
 
+// A toast over the editor: the Orca notification is only drawn in the 3D view.
+// Added and updated hide after TOAST_MS unless hovered; failures stay until closed.
+const TOAST_MS = 8000;
+let toastTimer = null, toastHover = false;
+function hideToast() { clearTimeout(toastTimer); $('toast').hidden = true; }
+function armToast() {
+  clearTimeout(toastTimer);
+  if (!$('toast').hidden && $('toast').className !== 'failed' && !toastHover) toastTimer = setTimeout(hideToast, TOAST_MS);
+}
+function toast(text, kind) {
+  $('toast-text').textContent = text;
+  $('toast').className = kind;
+  $('toast').hidden = false;
+  armToast();
+}
+$('toast').onmouseenter = () => { toastHover = true; clearTimeout(toastTimer); };
+$('toast').onmouseleave = () => { toastHover = false; armToast(); };
+$('toast-close').onclick = hideToast;
+
 function sent(msg) {
   if (!msg.ok) {
     status('Not sent', 'bad'); $('addcopy').hidden = true;
+    toast(`Not sent: ${msg.error}`, 'failed');
     log(`send failed: ${msg.error}`); $('log').style.display = 'block';
     return;
   }
   status(msg.text, 'ok');
+  toast(msg.text, msg.updated ? 'updated' : 'added');
   log(`${msg.name}: ${msg.updated ? 'already on the plate, file updated' : 'sent to the plate (' + msg.via + ')'}`);
   // An update replaces nothing by itself; one more copy is the other choice.
   $('addcopy').hidden = !msg.updated;
@@ -691,6 +742,7 @@ window.addEventListener('message', (event) => {
   // The host module ignores formats it did not offer; say why for a 3MF.
   if (m.type === 'layerling:file' && typeof m.fileName === 'string' && /\.3mf$/i.test(m.fileName)) {
     status(PROJECT_3MF_TEXT, 'bad');
+    toast(`Not sent: ${PROJECT_3MF_TEXT}`, 'failed');
   }
 });
 
@@ -734,6 +786,9 @@ if (hasOrca) {
       case 'new_export':
         log(`new export in Downloads: ${msg.file.name}`);
         if (msg.send) post({ action: 'send_download', path: msg.file.path });
+        break;
+      case 'log':
+        log(msg.text);
         break;
       case 'sent':
         sent(msg);
@@ -918,7 +973,9 @@ if orca is not None:
                 ok, via = (True, "updated in place") if updated else hand_to_orca(target)
             text = sent_text(name, updated) if ok else ""
             if ok:
-                notify(text)
+                error = notify(notify_text(name, updated))
+                if error:
+                    self.post_message({"type": "log", "text": f"OrcaSlicer notification not shown: {error}"})
             self.post_message({"type": "sent", "ok": ok, "updated": updated if ok else False, "name": name,
                                "text": text, "via": via if ok else "", "error": "" if ok else via})
 
@@ -1084,7 +1141,7 @@ PANEL_HTML = r"""<!doctype html>
           row.append(changed);
         }
         const hint = document.createElement("p");
-        hint.textContent = "To change it: open the layerling tab (your design is on its start page), edit, Export → Send to OrcaSlicer, then here right-click → Reload from disk";
+        hint.textContent = "To change it: open the layerling tab (your design is on its start page), edit, Export → Send to OrcaSlicer, then here right-click it → More → Reload from disk";
         row.append(hint);
         designs.append(row);
       }

@@ -53,7 +53,8 @@ picked up automatically.
 2. Slice and review.
 3. To change it, go back to the layerling tab, open the design from the start
    page, edit it, and send it again. The tab says **Updated**. In Prepare,
-   right-click the object → **Reload from disk** (Ctrl+Shift+R): the new version
+   right-click the object → **More → Reload from disk** (or select it and press
+   Ctrl+Shift+R): the new version
    replaces the old one and keeps its position, rotation and settings.
    **Add another copy** puts a second object on the plate instead.
    Each design is kept as one file in the plugin's `designs` folder, under its
