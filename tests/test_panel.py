@@ -89,7 +89,7 @@ class PanelTests(unittest.TestCase):
     def test_downloads_names_are_unique_and_excluded_from_watcher(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            source = root / "Bracket.stl"
+            source = root / "bracket.stl"
             source.write_bytes(b"outbox data")
             downloads = root / "Downloads"
             downloads.mkdir()
@@ -97,8 +97,8 @@ class PanelTests(unittest.TestCase):
             existing.write_bytes(b"previous data")
             second = plugin.copy_panel_download(source, downloads)
             third = plugin.copy_panel_download(source, downloads)
-            self.assertEqual(second.name, "Bracket (2).stl")
-            self.assertEqual(third.name, "Bracket (3).stl")
+            self.assertEqual(second.name, "bracket-2.stl")
+            self.assertEqual(third.name, "bracket-3.stl")
             self.assertEqual(second.read_bytes(), b"outbox data")
             self.assertEqual(existing.read_bytes(), b"previous data")
             self.assertTrue(plugin.is_panel_download(third, third.stat().st_mtime))
@@ -176,8 +176,8 @@ class PanelTests(unittest.TestCase):
                 panel.on_message({"type": "refresh"})
                 self.assertEqual(messages[-1]["designs"], [{"name": "Bracket", "changed": True}])
                 panel.on_message({"type": "export", "id": ""})
-                self.assertEqual((storage / "Downloads" / "Whole plate.3mf").read_bytes(), b"project")
-                saved = str(storage / "Downloads" / "Whole plate.3mf")
+                self.assertEqual((storage / "Downloads" / "whole-plate.3mf").read_bytes(), b"project")
+                saved = str(storage / "Downloads" / "whole-plate.3mf")
                 self.assertEqual(messages[-1], {"type": "status", "message": f"Saved for layerling: {saved}",
                                                 "path": saved, "steps": module.IMPORT_STEPS})
                 # No tab page yet: kept for its next "ready".
@@ -192,14 +192,14 @@ class PanelTests(unittest.TestCase):
                     self.assertEqual(module._pending_saved, [])
                     page.on_message({"action": "editor_state", "connected": True, "offers": True})
                     panel.on_message({"type": "export", "id": ""})
-                    self.assertEqual(editor_messages[-1]["fileName"], "Whole plate.3mf")
+                    self.assertEqual(editor_messages[-1]["fileName"], "whole-plate.3mf")
                     self.assertEqual(editor_messages[-1]["mediaType"], "model/3mf")
                     self.assertEqual(base64.b64decode(editor_messages[-1]["base64"]), b"project")
                     self.assertEqual(messages[-1]["message"], "Sent to the layerling tab — open it and confirm")
-                    self.assertFalse((storage / "Downloads" / "Whole plate (2).3mf").exists())
+                    self.assertFalse((storage / "Downloads" / "whole-plate-2.3mf").exists())
                     page.on_message({"action": "editor_state", "connected": False, "offers": False})
                     panel.on_message({"type": "export", "id": ""})
-                    self.assertTrue((storage / "Downloads" / "Whole plate (2).3mf").exists())
+                    self.assertTrue((storage / "Downloads" / "whole-plate-2.3mf").exists())
                 panel.on_close()
                 panel.on_message({"type": "refresh"})
                 self.assertEqual(messages[-1]["type"], "status")

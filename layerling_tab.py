@@ -66,11 +66,14 @@ OFFER_MEDIA_TYPES = {
 _editor_state = (None, False, False)
 # The last "saved for layerling" message the tab page has not seen yet.
 _pending_saved: list[dict] = []
+WHOLE_PLATE_FILE = "whole-plate.3mf"
 # Inside OrcaSlicer, layerling's Import file chooser hides STL/3MF (its type
 # filter matches nothing in Orca's bundled GTK) and drag and drop into the
 # tab does not work, so the user types the path.
+# Confirmed live: Ctrl+L there opens only a full absolute path ("/home/…");
+# "~/…" or a path without the leading slash fails.
 IMPORT_STEPS = ("1. In layerling, open Import. 2. Click 'click to choose from your computer'. "
-                "3. In the file window press Ctrl+L, paste the path (Ctrl+V) and press Enter.")
+                "3. In the file window press Ctrl+L, paste the full path (Ctrl+V) and press Enter.")
 POLL_SECONDS = 2.0
 
 TAB_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
@@ -764,7 +767,7 @@ async function copySavedPath() {
 }
 function savedForLayerling(msg) {
   savedPath = msg.path;
-  const text = `Saved for layerling: ${msg.display}`;
+  const text = `Saved for layerling: ${msg.path}`;
   $('savedtext').textContent = text; $('savedtext').title = msg.path;
   $('savedpath').value = msg.path; $('savedpath').hidden = true;
   $('howtosteps').textContent = msg.steps;
@@ -1318,7 +1321,8 @@ def copy_panel_download(source: Path, downloads: Path) -> Path:
     with source.open("rb") as src, _panel_downloads_lock:
         number = 1
         while True:
-            name = source.name if number == 1 else f"{source.stem} ({number}){source.suffix}"
+            # No spaces, so the path survives being typed or pasted: "-2", "-3".
+            name = source.name if number == 1 else f"{source.stem}-{number}{source.suffix}"
             target = downloads / name
             try:
                 dst = target.open("xb")
@@ -1336,19 +1340,11 @@ def copy_panel_download(source: Path, downloads: Path) -> Path:
             return target
 
 
-def display_path(path) -> str:
-    """The path for showing: the home folder as ~."""
-    path = str(path)
-    home = str(Path.home())
-    if path == home or path.startswith(home.rstrip("/") + "/"):
-        return "~" + path[len(home.rstrip("/")):]
-    return path
-
-
 def saved_for_layerling_message(path) -> dict:
-    path = Path(path)
-    return {"type": "saved_for_layerling", "path": str(path), "name": path.name,
-            "display": display_path(path), "steps": IMPORT_STEPS}
+    # Always the absolute path, shown and copied as is: the file window's
+    # Ctrl+L opens nothing else (no "~").
+    path = Path(os.path.abspath(path))
+    return {"type": "saved_for_layerling", "path": str(path), "name": path.name, "steps": IMPORT_STEPS}
 
 
 def announce_saved_for_layerling(path) -> bool:
@@ -1402,11 +1398,13 @@ def panel_object_id(obj) -> str:
 
 
 def panel_object_filename(name: str) -> str:
+    """The name a file for layerling gets: lower case, no spaces ("testcube.stl")."""
     stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name).strip(" .")
+    stem = re.sub(r"\s+", "-", stem.lower())
     # Use a portable name even for Windows devices and long UTF-8 names.
     if re.match(r'(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)', stem):
         stem = "_" + stem
-    return (stem[:50].rstrip(" .") or "Object") + ".stl"
+    return (stem[:50].rstrip(" .-") or "object") + ".stl"
 
 
 if orca is not None:
@@ -1474,7 +1472,7 @@ if orca is not None:
             if not outbox.is_dir():
                 outbox.mkdir(exist_ok=True)
             if obj is None:
-                path = outbox / "Whole plate.3mf"
+                path = outbox / WHOLE_PLATE_FILE
                 orca.host.plater().export_3mf_copy(str(path))
             else:
                 path = outbox / panel_object_filename(obj.name)
@@ -1487,7 +1485,7 @@ if orca is not None:
             download = copy_panel_download(path, downloads_dir())
             announce_saved_for_layerling(download)
             saved = saved_for_layerling_message(download)
-            return {"type": "status", "message": f"Saved for layerling: {saved['display']}",
+            return {"type": "status", "message": f"Saved for layerling: {saved['path']}",
                     "path": saved["path"], "steps": saved["steps"]}
 
         def on_message(self, data):
