@@ -97,13 +97,15 @@ class PermissionTests(unittest.TestCase):
     def test_linux_declares_what_it_runs_and_writes(self):
         with patch.object(plugin.os.path, "exists", return_value=False):
             perms = plugin.permissions(can_send=True)
-        self.assertEqual(perms["fs_readwrite"], ["/data/layerling", "/data/layerling/*"])
+        self.assertEqual(perms["fs_readwrite"], [
+            "/data/layerling", "/data/layerling/*",
+            "/data/layerling/designs", "/data/layerling/designs/*", "/data/layerling/send_path.txt",
+        ])
         self.assertTrue(perms["threading"])
         sends = [p for p in perms["process"] if "send_to_orca.sh" in p]
-        self.assertEqual(len(sends), 3)
-        for cmd in sends:
-            self.assertIn("'/data/layerling/send_to_orca.sh'", cmd)
-            self.assertIn("'/data/layerling/layerling_export.", cmd)
+        # One fixed command: the file to send travels in send_path.txt.
+        self.assertEqual(sends, [repr(["/bin/sh", "/data/layerling/send_to_orca.sh", plugin.orca_executable()])])
+        self.assertEqual(len(perms["process"]), 2)  # + the Downloads listing
         self.assertNotIn(repr([plugin.LAYERLING_APP]), perms["process"])
         self.assertFalse(any("layerling_host.js" in p for p in perms["fs_read"]))
 

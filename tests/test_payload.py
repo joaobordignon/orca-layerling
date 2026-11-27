@@ -51,7 +51,8 @@ class FilePayloadTests(unittest.TestCase):
         name, ext, _ = validate_file_payload(
             export_payload(fileName="../a\\b\x00\x7f" + "x" * 150 + ".3MF")
         )
-        self.assertEqual(name, "_a_b_" + "x" * 111 + ".3mf")
+        # Directories go, control characters go, 80 characters at most with the extension.
+        self.assertEqual(name, "b" + "x" * 75 + ".3mf")
         self.assertEqual(ext, ".3mf")
         self.assertEqual(validate_file_payload(export_payload(fileName=".stl"))[0], "layerling.stl")
 

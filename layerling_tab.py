@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 try:
@@ -145,10 +146,90 @@ def storage_dir() -> Path:
     return _storage[0]
 
 
-def staging_path(storage: Path, ext: str) -> Path:
-    # One fixed file per extension, so the hand-off command is the same string
-    # every time and can be declared to Orca's permission audit up front.
-    return storage / f"layerling_export{ext}"
+# ------------------------------------------------------------------
+# One file per design
+# ------------------------------------------------------------------
+# Every send of the same design writes the same file, so the object Orca
+# loaded from it can be replaced in place with Reload from disk, which re-reads
+# volume.source.input_file and keeps position, rotation, scale and settings.
+
+DESIGN_NAME_MAX = 80
+# Not allowed in file names on Windows; replaced so names travel.
+_UNSAFE_NAME_CHARS = re.compile(r'[<>:"|?*]')
+
+
+def designs_dir(storage) -> Path:
+    return Path(storage) / "designs"
+
+
+def safe_design_name(file_name: str) -> str:
+    """The file name a design is staged under: same input, same name.
+
+    Directories, control characters and leading dots go; unicode letters
+    stay; the extension is kept (lower case, .stp becomes .step) and the whole
+    name is at most DESIGN_NAME_MAX characters.
+    """
+    base = str(file_name).replace("\\", "/").rsplit("/", 1)[-1]
+    base = "".join(c for c in unicodedata.normalize("NFC", base) if unicodedata.category(c)[0] != "C")
+    base = _UNSAFE_NAME_CHARS.sub("_", base)
+    stem, dot, ext = base.rpartition(".")
+    if not dot or not ext or " " in ext:
+        stem, ext = base, ""
+    ext = ext.lower()
+    ext = "step" if ext == "stp" else ext
+    ext = "." + ext if ext else ""
+    ext = ext[:DESIGN_NAME_MAX // 2]
+    stem = stem.lstrip(". ").rstrip(" .")[:DESIGN_NAME_MAX - len(ext)].rstrip(" .")
+    return (stem or "layerling") + ext
+
+
+def design_path(storage, file_name: str) -> Path:
+    return designs_dir(storage) / safe_design_name(file_name)
+
+
+def ensure_designs_dir(storage) -> Path:
+    # On the loading thread only: Orca's audit denies os.mkdir from worker
+    # threads and never saves a grant for it.
+    folder = designs_dir(storage)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"[layerling] could not create {folder}: {exc}", file=sys.stderr)
+    return folder
+
+
+def layerling_objects(model, storage) -> list[dict]:
+    """Plate objects loaded from a file in designs_dir(storage).
+
+    Read the model on the UI thread only: orca.host.model() is the live
+    plater model, which the UI thread changes.
+    """
+    folder = os.path.realpath(designs_dir(storage))
+    found = []
+    for index, obj in enumerate(model.objects()):
+        source = getattr(obj, "input_file", "") or ""
+        if not source:
+            continue
+        path = os.path.realpath(source)
+        if os.path.dirname(path) != folder:
+            continue
+        try:
+            mtime = os.stat(path).st_mtime
+        except OSError:
+            mtime = None
+        found.append({"object_index": index, "name": obj.name, "file": path, "mtime": mtime})
+    return found
+
+
+def is_on_plate(model, storage, path) -> bool:
+    target = os.path.realpath(path)
+    return any(o["file"] == target for o in layerling_objects(model, storage))
+
+
+def sent_text(name: str, updated: bool) -> str:
+    if updated:
+        return f"Updated {name} — in Prepare, right-click it → Reload from disk"
+    return f"On the plate: {name} — open the Prepare tab"
 
 
 def list_command(folder: Path) -> list[str]:
@@ -217,8 +298,18 @@ def validate_file_payload(data: dict) -> tuple[str, str, bytes]:
     if len(payload) != size:
         raise ValueError("file size does not match payload")
 
-    stem = re.sub(r"[\x00-\x1f\x7f-\x9f/\\]+", "_", name[:-len(ext)]).strip(" .")
-    return (stem or "layerling")[:120 - len(ext)] + ext, ext, payload
+    return safe_design_name(name), ext, payload
+
+
+def export_design_name(data: dict) -> str:
+    """The design file name of an export, checked without decoding it (UI thread)."""
+    name = data.get("fileName")
+    if not isinstance(name, str):
+        raise ValueError("invalid file metadata")
+    safe = safe_design_name(name)
+    if Path(safe).suffix[1:] not in SEND_FORMATS:
+        raise ValueError(f"unexpected file extension {Path(safe).suffix!r}")
+    return safe
 
 
 # ------------------------------------------------------------------
@@ -235,12 +326,17 @@ def orca_executable() -> str:
 # Hands a file to the OrcaSlicer that started this shell ($PPID), over the
 # D-Bus channel Orca's single-instance check listens on. That listener runs
 # even with "single instance" off in Preferences, unlike `orca-slicer <file>`,
-# which then opens a second window. The bus name ends in a hash that can
-# change between Orca builds, so it is looked up at send time; that keeps the
-# command itself fixed, which is what Orca's permission grant needs.
+# which then opens a second window. Orca's permission grant needs a fixed
+# command line, so nothing per design is on it: the file to send is the first
+# line of send_path.txt beside the script, written just before each run, and
+# the bus name (it ends in a hash that can change between Orca builds) is
+# looked up at send time.
 SEND_SCRIPT = r"""#!/bin/sh
-# Written by the layerling OrcaSlicer plugin. Usage: send_to_orca.sh FILE ORCA_EXE
-f=$1; exe=$2
+# Written by the layerling OrcaSlicer plugin. Usage: send_to_orca.sh ORCA_EXE
+# Sends the file named on the first line of send_path.txt next to this script.
+exe=$1
+IFS= read -r f < "$(dirname "$0")/send_path.txt" || [ -n "$f" ] || { echo "no file in send_path.txt" >&2; exit 2; }
+[ -f "$f" ] || { echo "not a file: $f" >&2; exit 2; }
 names=$(busctl --user list --no-legend 2>/dev/null | awk '$1 ~ /^com[.]orcaslicer[.]OrcaSlicer[.]InstanceCheck[.]/ {print $1, $2}')
 name=$(printf '%s\n' "$names" | awk -v pid="$PPID" '$2 == pid {print $1; exit}')
 [ -n "$name" ] || name=$(printf '%s\n' "$names" | awk 'NF {print $1; exit}')
@@ -254,6 +350,10 @@ def send_script_path() -> Path:
     return storage_dir() / "send_to_orca.sh"
 
 
+def send_path_file() -> Path:
+    return storage_dir() / "send_path.txt"
+
+
 def write_send_script() -> None:
     path = send_script_path()
     try:
@@ -264,8 +364,9 @@ def write_send_script() -> None:
         print(f"[layerling] could not write {path}: {exc}", file=sys.stderr)
 
 
-def send_command(model_path: Path) -> list[str]:
-    return ["/bin/sh", str(send_script_path()), str(model_path), orca_executable()]
+def send_command() -> list[str]:
+    # The one command declared to Orca's audit; the file goes via send_path.txt.
+    return ["/bin/sh", str(send_script_path()), orca_executable()]
 
 
 def start_layerling_command() -> list[str]:
@@ -273,13 +374,40 @@ def start_layerling_command() -> list[str]:
 
 
 def hand_to_orca(model_path: Path) -> tuple[bool, str]:
+    """Load model_path into the running OrcaSlicer (it is added as a new object)."""
     try:
-        proc = subprocess.run(send_command(model_path), capture_output=True, text=True, timeout=15)
+        with open(send_path_file(), "w", encoding="utf-8") as out:
+            out.write(os.path.realpath(model_path) + "\n")
+        proc = subprocess.run(send_command(), capture_output=True, text=True, timeout=15)
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
     if proc.returncode != 0:
         return False, (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:300]
     return True, "D-Bus"
+
+
+def notify(text: str) -> bool:
+    """Show text as an OrcaSlicer notification in the 3D view, if this Orca can.
+
+    push_notification marshals itself onto the UI thread and waits for it
+    (run_on_ui_blocking in OrcaSlicer 2.5's PluginHostUi.cpp), so a worker
+    thread may call it.
+    """
+    ui = getattr(getattr(orca, "host", None), "ui", None)
+    push = getattr(ui, "push_notification", None)
+    if push is None:
+        return False
+    level = getattr(getattr(ui, "NotificationLevel", None), "RegularNotificationLevel", None)
+    if level is None:
+        level = getattr(ui, "RegularNotificationLevel", None)
+    if level is None:
+        return False
+    try:
+        push(level, text)
+        return True
+    except Exception as exc:
+        print(f"[layerling] notification failed: {exc}", file=sys.stderr)
+        return False
 
 
 # ------------------------------------------------------------------
@@ -320,6 +448,7 @@ PAGE_HTML = r"""<!doctype html>
     <b>layerling</b>
     <span id="info" title="STL is the default. A 3MF can open as a project and replace the plate.">Connecting…</span>
     <span id="status"></span>
+    <button id="addcopy" hidden title="Put one more copy of this design on the plate">Add another copy</button>
     <select id="source" title="Which layerling to show">
       <option value="web">layerling.com</option>
       <option value="local">Local layerling</option>
@@ -447,6 +576,25 @@ $('useweb').onclick = () => { post({ action: 'source', value: 'web' }); load('we
 $('logbtn').onclick = () => { const l = $('log'); l.style.display = l.style.display === 'block' ? 'none' : 'block'; };
 window.addEventListener('error', (e) => log('page error: ' + e.message));
 
+function sent(msg) {
+  if (!msg.ok) {
+    status('Not sent', 'bad'); $('addcopy').hidden = true;
+    log(`send failed: ${msg.error}`); $('log').style.display = 'block';
+    return;
+  }
+  status(msg.text, 'ok');
+  log(`${msg.name}: ${msg.updated ? 'already on the plate, file updated' : 'sent to the plate (' + msg.via + ')'}`);
+  // An update replaces nothing by itself; one more copy is the other choice.
+  $('addcopy').hidden = !msg.updated;
+  $('addcopy').dataset.name = msg.name;
+}
+
+$('addcopy').onclick = () => {
+  $('addcopy').hidden = true;
+  status('Sending…');
+  post({ action: 'add_copy', name: $('addcopy').dataset.name });
+};
+
 function init(msg) {
   sources = msg.sources || sources;
   canSend = !!msg.canSend;
@@ -468,11 +616,10 @@ if (hasOrca) {
         break;
       case 'new_export':
         log(`new export in Downloads: ${msg.file.name}`);
+        if (msg.send) post({ action: 'send_download', path: msg.file.path });
         break;
       case 'sent':
-        status(msg.ok ? `On the plate ✓` : 'Not sent', msg.ok ? 'ok' : 'bad');
-        log(msg.ok ? `${msg.name} sent to the plate (${msg.via})` : `send failed: ${msg.error}`);
-        if (!msg.ok) $('log').style.display = 'block';
+        sent(msg);
         break;
       case 'started':
         log(msg.ok ? 'layerling started' : 'could not start layerling: ' + msg.error);
@@ -513,12 +660,13 @@ def page_html() -> str:
 def permissions(can_send: bool = CAN_SEND) -> dict:
     """What the plugin asks Orca for. Everything it writes is in storage_dir()."""
     storage = storage_dir()
-    perms = {"fs_readwrite": [str(storage), str(storage / "*")]}  # tab icon (+ staging)
+    perms = {"fs_readwrite": [str(storage), str(storage / "*")]}  # tab icon
     if not can_send:
         return perms
+    designs = designs_dir(storage)
+    perms["fs_readwrite"] += [str(designs), str(designs / "*"), str(send_path_file())]
     downloads = downloads_dir()
-    staged = [staging_path(storage, ext) for ext in (".stl", ".3mf", ".step")]
-    process = [repr(list_command(downloads))] + [repr(send_command(path)) for path in staged]
+    process = [repr(list_command(downloads)), repr(send_command())]
     if os.path.exists(LAYERLING_APP):
         process.append(repr(start_layerling_command()))
     perms.update(
@@ -597,9 +745,12 @@ if orca is not None:
                 if not again or again["size"] != info["size"]:
                     continue
                 self._seen = again["mtime"]
-                self.post_message({"type": "new_export", "file": again})
-                if read_config(self._cfg())["auto"]:
-                    self._send_file(Path(again["path"]))
+                send = read_config(self._cfg())["auto"]
+                if send:
+                    self._announced = again["path"]
+                # The plate may only be read on the UI thread, so the page
+                # sends it back as "send_download" and on_message goes on.
+                self.post_message({"type": "new_export", "file": again, "send": send})
 
         def __del__(self):
             stop = getattr(self, "_stop", None)
@@ -607,39 +758,84 @@ if orca is not None:
                 stop.set()
 
         # -- sending ----------------------------------------------------
-        def _deliver(self, name: str, ext: str, write) -> None:
+        # The plate is read here, in on_message, on the UI thread; the
+        # decoding, writing and hand-off run on a worker thread.
+        def _on_plate(self, path: Path) -> bool:
+            try:
+                return is_on_plate(orca.host.model(), storage_dir(), path)
+            except Exception as exc:
+                # Not knowing means adding: a second copy beats a lost send.
+                print(f"[layerling] could not read the plate: {exc}", file=sys.stderr)
+                return False
+
+        def _deliver(self, name: str, prepare, updated: bool) -> None:
+            """Write the design file and hand it over unless it is on the plate already.
+
+            prepare() checks the input and returns write(dst); it runs before
+            the design file is opened, so a bad send never truncates the file
+            an object on the plate was loaded from. prepare=None: keep the file.
+            """
+            target = design_path(storage_dir(), name)
             with self._delivery_lock:
                 try:
-                    target = staging_path(self._storage, ext)
-                    with open(target, "wb") as dst:
-                        write(dst)
+                    write = prepare() if prepare is not None else None
+                except Exception as exc:
+                    self.post_message({"type": "sent", "ok": False, "error": str(exc)})
+                    return
+                try:
+                    if write is not None:
+                        with open(target, "wb") as dst:
+                            write(dst)
                 except Exception as exc:
                     self.post_message({"type": "sent", "ok": False, "error": f"could not stage {name}: {exc}"})
                     return
-                ok, via = hand_to_orca(target)
-            self.post_message({"type": "sent", "ok": ok, "name": name,
-                               "via": via if ok else "", "error": "" if ok else via})
+                ok, via = (True, "updated in place") if updated else hand_to_orca(target)
+            text = sent_text(name, updated) if ok else ""
+            if ok:
+                notify(text)
+            self.post_message({"type": "sent", "ok": ok, "updated": updated if ok else False, "name": name,
+                               "text": text, "via": via if ok else "", "error": "" if ok else via})
 
-        def _send_file(self, source: Path):
-            ext = source.suffix.lower()
-            ext = ".step" if ext == ".stp" else ext
-            if ext not in MODEL_EXTS:
-                return
+        def _start(self, *args) -> None:
+            threading.Thread(target=self._deliver, args=args, daemon=True).start()
 
-            def copy(dst):
-                # Plain open(): shutil.copyfile is its own audit event, denied on worker threads.
-                with open(source, "rb") as src:
-                    while chunk := src.read(1 << 20):
-                        dst.write(chunk)
-            self._deliver(source.name, ext, copy)
-
-        def _send_export(self, data: dict):
+        def _send_export(self, data: dict) -> None:
             try:
-                name, ext, payload = validate_file_payload(data)
+                name = export_design_name(data)
             except ValueError as exc:
                 self.post_message({"type": "sent", "ok": False, "error": str(exc)})
                 return
-            self._deliver(name, ext, lambda dst: dst.write(payload))
+            updated = self._on_plate(design_path(storage_dir(), name))
+
+            def prepare():
+                payload = validate_file_payload(data)[2]
+                return lambda dst: dst.write(payload)
+            self._start(name, prepare, updated)
+
+        def _send_download(self, source: Path) -> None:
+            name = safe_design_name(source.name)
+            if Path(name).suffix not in (".stl", ".3mf", ".step"):
+                return
+            updated = self._on_plate(design_path(storage_dir(), name))
+
+            def prepare():
+                src = open(source, "rb")  # fails here, before the design file is touched
+
+                def copy(dst):
+                    # Plain open(): shutil.copyfile is its own audit event, denied on worker threads.
+                    with src:
+                        while chunk := src.read(1 << 20):
+                            dst.write(chunk)
+                return copy
+            self._start(name, prepare, updated)
+
+        def _add_copy(self, name) -> None:
+            if not isinstance(name, str) or safe_design_name(name) != name:
+                return
+            if not design_path(storage_dir(), name).is_file():
+                self.post_message({"type": "sent", "ok": False, "error": f"{name} is no longer staged"})
+                return
+            self._start(name, None, False)
 
         def _start_layerling(self):
             try:
@@ -668,8 +864,18 @@ if orca is not None:
                         self._set_cfg(local_url=data["value"])
                 elif action == "file" and CAN_SEND:
                     self._start_watcher()
-                    # Off the UI thread: decoding and writing a big model must not freeze Orca.
-                    threading.Thread(target=self._send_export, args=(data,), daemon=True).start()
+                    # Plate check here (UI thread); decoding and writing a big
+                    # model run on a worker so Orca does not freeze.
+                    self._send_export(data)
+                elif action == "add_copy" and CAN_SEND:
+                    self._start_watcher()
+                    self._add_copy(data.get("name"))
+                elif action == "send_download" and CAN_SEND:
+                    # Only the file the watcher announced, once.
+                    path = data.get("path")
+                    if path and path == getattr(self, "_announced", None):
+                        self._announced = None
+                        self._send_download(Path(path))
                 elif action == "start_layerling" and os.path.exists(LAYERLING_APP):
                     self._start_layerling()
             except Exception as exc:
@@ -686,5 +892,6 @@ if orca is not None:
             except Exception as exc:
                 print(f"[layerling] permission declaration failed: {exc}", file=sys.stderr)
             if CAN_SEND:
+                ensure_designs_dir(storage_dir())
                 write_send_script()
             orca.register_capability(LayerlingPage)
