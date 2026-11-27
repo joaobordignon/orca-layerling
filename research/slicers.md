@@ -1,5 +1,7 @@
 # Slicer Embedding & Plate-Handoff Research (November 2026)
 
+> Checked by Claude against the release pages on 2026-11-27: OrcaSlicer 2.5.0 (7 Nov, "Python plugins"), Bambu Studio 2.9.2 (24 Nov, no plugin/extension mention), PrusaSlicer 2.9.7 stable and 3.0.0-alpha15 (24 Nov); PrusaSlicer `doc/Plugin_API.md`: Lua, `info.params` + `execute()`, no `os`/`io`, no window/webview API. **Not verified:** the domain whitelists of the `bambustudio://` and `prusaslicer://` URL handlers, and the per-OS InstanceCheck details for Bambu Studio and PrusaSlicer — treat those as likely, not confirmed.
+
 Can current releases of **OrcaSlicer**, **Bambu Studio**, and **PrusaSlicer** load a third-party plugin that renders a web page (such as `https://layerling.com/?editor=1`) in a tab or window and places an exported file directly onto the build plate?
 
 ## One-line verdicts
