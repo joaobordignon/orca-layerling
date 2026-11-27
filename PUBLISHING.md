@@ -31,6 +31,7 @@ All Orca Cloud UI steps below are verified against the official [Orca Cloud Help
   - **Changelog:** Copy the `1.0.0` section from `CHANGELOG.md`.
   - **Public plugin:** Toggle **on** so the plugin is discoverable in Plugin Hub.
   - Click **Create plugin** and review the automated security/audit check results before confirming publication *(exact post-review confirmation button label is `[UNVERIFIED]`)*.
+    > **Note on automated review:** The automated review may flag that the plugin runs `/bin/sh` with a helper script it writes (needed for the D-Bus hand-off to the running OrcaSlicer instance). If flagged, report the exact review text in a GitHub issue on `joaobordignon/orca-layerling`.
 - [ ] **5. Connect GitHub OIDC publishing** ([wiki: Publish from GitHub](https://cloud.orcaslicer.com/wiki/#publish-from-github)):
   - In **Plugins** → **Shared**, open the newly created `layerling` plugin and click **Edit plugin** ([wiki: Edit a Plugin](https://cloud.orcaslicer.com/wiki/#plugins-edit-a-plugin)).
   - Scroll to **GitHub publishing**, enter `joaobordignon/orca-layerling` in the `owner/repository` field, and click **Connect**.
@@ -42,7 +43,9 @@ All Orca Cloud UI steps below are verified against the official [Orca Cloud Help
   - Extract `<PLUGIN-ID>` from the Release workflow URL *(exact `<PLUGIN-ID>` format, e.g. UUID vs. slug, is `[UNVERIFIED]` until a listing is created)*.
   - In `joaobordignon/orca-layerling` on GitHub, go to **Settings → Secrets and variables → Actions → Variables** tab → **New repository variable**.
   - Set Name to `ORCA_PLUGIN_ID` and Value to `<PLUGIN-ID>` (only the ID segment, not the full URL).
-- [ ] **7. Later releases (`v1.0.1`, `v1.1.0`, …) publish themselves:**
+- [ ] **7. Remove any hand-installed copy before subscribing on Orca Cloud:**
+  - Remove a hand-installed copy (`~/.config/OrcaSlicer/orca_plugins/layerling-tab`) before subscribing on Orca Cloud, or two `layerling` tabs will load at the same time (one from `orca_plugins/layerling-tab` and one from `orca_plugins/_subscribed/<user>/<key>/`).
+- [ ] **8. Later releases (`v1.0.1`, `v1.1.0`, …) publish themselves:**
   - Update the plugin version, add a matching `## X.Y.Z` section in `CHANGELOG.md`, merge to `main`, and push tag `vX.Y.Z`.
   - `.github/workflows/release.yml` runs tests, builds `dist/layerling_linux.py`, verifies the tag matches the plugin version, creates the GitHub Release, and publishes the release to Orca Cloud via OIDC (`audience=orcacloud`, `id-token: write`, no secrets).
 <!-- CHECKLIST_END -->
@@ -53,13 +56,15 @@ All Orca Cloud UI steps below are verified against the official [Orca Cloud Help
 
 ### 1. Upstream Protocol Watch (`.github/workflows/upstream-watch.yml`)
 
-Until [`henmedia/layerling#2169`](https://github.com/henmedia/layerling/pull/2169) is merged and deployed to `https://layerling.com`, `v1.0.0` stays **untagged**.
+Until [`henmedia/layerling#2169`](https://github.com/henmedia/layerling/pull/2169) is merged and live, `v1.0.0` stays **untagged**.
 
 - `.github/workflows/upstream-watch.yml` runs once daily (at `08:17 UTC`) and can also be triggered manually via **Actions → Watch Upstream Layerling Protocol → Run workflow**.
 - It checks:
-  1. `GET https://api.github.com/repos/henmedia/layerling/pulls/2169` → `merged == true`.
-  2. `https://layerling.com/?editor=1` and its Next.js static + dynamic webpack JS chunks for the literal string `layerling:hello`.
-- As soon as both checks pass, it opens the issue **"Ready to publish on Orca Cloud"** once (checking existing open and closed issues first so it never duplicates).
+  1. `GET https://api.github.com/repos/henmedia/layerling/pulls/2169` → `merged == true` (and records `merge_commit_sha`).
+  2. Whether the protocol is live via **either** of two signals:
+     - **Chunk scan:** `https://layerling.com/?editor=1` or any of its Next.js static + dynamic webpack JS chunks contains `layerling:hello`.
+     - **Upstream release tag:** The latest `henmedia/layerling` release (`GET /repos/henmedia/layerling/releases/latest`, its `tag_name`) contains the PR `#2169` merge commit (`GET /repos/henmedia/layerling/compare/{merge_commit_sha}...{tag}` returns `status` of `ahead` or `identical`).
+- When the PR is merged **and** either signal fires, it opens the issue **"Ready to publish on Orca Cloud"** once (reporting in the issue body which signal(s) fired, and checking existing open and closed issues first so it never duplicates).
 
 ### 2. First Release (`v1.0.0`) and Manual Orca Cloud Listing
 

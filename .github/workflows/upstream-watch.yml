@@ -52,9 +52,10 @@ jobs:
           pr = gh_api("https://api.github.com/repos/henmedia/layerling/pulls/2169")
           pr_merged = bool(pr.get("merged"))
           pr_merged_at = pr.get("merged_at")
-          print(f"henmedia/layerling PR #2169: state={pr.get('state')}, merged={pr_merged}")
+          merge_commit_sha = pr.get("merge_commit_sha")
+          print(f"henmedia/layerling PR #2169: state={pr.get('state')}, merged={pr_merged}, merge_commit_sha={merge_commit_sha}")
 
-          # 2. Check whether https://layerling.com serves the protocol ("layerling:hello")
+          # 2a. Check whether https://layerling.com serves the protocol ("layerling:hello")
           base = "https://layerling.com"
           editor_url = f"{base}/?editor=1"
 
@@ -66,47 +67,72 @@ jobs:
               with urllib.request.urlopen(req, timeout=20) as resp:
                   return resp.read().decode("utf-8", "ignore")
 
-          html = fetch_text(editor_url)
-          live_hit = "editor HTML" if "layerling:hello" in html else None
+          live_hit = None
+          try:
+              html = fetch_text(editor_url)
+              live_hit = "editor HTML" if "layerling:hello" in html else None
 
-          if not live_hit:
-              chunks = set(re.findall(r"/_next/static/[^\x22\x27\s<>]+\.js", html))
-              for chunk in list(chunks):
-                  if "/webpack-" in chunk:
+              if not live_hit:
+                  chunks = set(re.findall(r"/_next/static/[^\x22\x27\s<>]+\.js", html))
+                  for chunk in list(chunks):
+                      if "/webpack-" in chunk:
+                          try:
+                              wb = fetch_text(base + chunk)
+                          except Exception:
+                              continue
+                          m = re.search(
+                              r'static/chunks/"\+\(\((\{[^}]+\})\)\[e\]\|\|e\)\+"\."\+\((\{[^}]+\})\)\[e\]\+"\.js"',
+                              wb,
+                          )
+                          if m:
+                              prefixes = dict(re.findall(r'(\d+):"([^"]+)"', m.group(1)))
+                              hashes = dict(re.findall(r'(\d+):"([^"]+)"', m.group(2)))
+                              for cid, h in hashes.items():
+                                  name = prefixes.get(cid, cid)
+                                  chunks.add(f"/_next/static/chunks/{name}.{h}.js")
+
+                  print(f"Checking {len(chunks)} JS chunks on {base}...")
+
+                  def check_chunk(path: str) -> str | None:
                       try:
-                          wb = fetch_text(base + chunk)
+                          if "layerling:hello" in fetch_text(base + path):
+                              return path
                       except Exception:
-                          continue
-                      m = re.search(
-                          r'static/chunks/"\+\(\((\{[^}]+\})\)\[e\]\|\|e\)\+"\."\+\((\{[^}]+\})\)\[e\]\+"\.js"',
-                          wb,
-                      )
-                      if m:
-                          prefixes = dict(re.findall(r'(\d+):"([^"]+)"', m.group(1)))
-                          hashes = dict(re.findall(r'(\d+):"([^"]+)"', m.group(2)))
-                          for cid, h in hashes.items():
-                              name = prefixes.get(cid, cid)
-                              chunks.add(f"/_next/static/chunks/{name}.{h}.js")
+                          pass
+                      return None
 
-              print(f"Checking {len(chunks)} JS chunks on {base}...")
+                  with ThreadPoolExecutor(max_workers=8) as pool:
+                      hits = [r for r in pool.map(check_chunk, sorted(chunks)) if r]
+                  if hits:
+                      live_hit = hits[0]
+          except Exception as exc:
+              print(f"Warning: layerling.com chunk scan failed: {exc}")
 
-              def check_chunk(path: str) -> str | None:
-                  try:
-                      if "layerling:hello" in fetch_text(base + path):
-                          return path
-                  except Exception:
-                      pass
-                  return None
+          chunk_scan_hit = live_hit is not None
+          print(f"layerling.com chunk scan hit: {chunk_scan_hit} (match: {live_hit})")
 
-              with ThreadPoolExecutor(max_workers=8) as pool:
-                  hits = [r for r in pool.map(check_chunk, sorted(chunks)) if r]
-              if hits:
-                  live_hit = hits[0]
+          # 2b. Check whether latest henmedia/layerling release tag contains PR #2169's merge commit
+          release_contains_merge = False
+          latest_tag = None
+          compare_status = None
+          if pr_merged and merge_commit_sha:
+              try:
+                  latest_rel = gh_api("https://api.github.com/repos/henmedia/layerling/releases/latest")
+                  latest_tag = latest_rel.get("tag_name")
+                  if latest_tag:
+                      cmp_url = f"https://api.github.com/repos/henmedia/layerling/compare/{merge_commit_sha}...{latest_tag}"
+                      cmp_data = gh_api(cmp_url)
+                      compare_status = cmp_data.get("status")
+                      release_contains_merge = compare_status in ("ahead", "identical")
+              except Exception as exc:
+                  print(f"Warning: release compare check failed: {exc}")
 
-          protocol_live = live_hit is not None
-          print(f"layerling.com protocol live: {protocol_live} (match: {live_hit})")
+          print(
+              f"henmedia/layerling latest release check: tag={latest_tag}, "
+              f"compare_status={compare_status}, contains_merge={release_contains_merge}"
+          )
 
-          if not (pr_merged and protocol_live):
+          if not (pr_merged and (chunk_scan_hit or release_contains_merge)):
               print("Conditions not yet met; doing nothing.")
               raise SystemExit(0)
 
@@ -117,7 +143,19 @@ jobs:
                   print(f"Issue #{item['number']} ('{issue_title}') already exists; nothing to do.")
                   raise SystemExit(0)
 
-          # 4. Build issue body with checklist from PUBLISHING.md
+          # 4. Build issue body with signal details and checklist from PUBLISHING.md
+          signals = []
+          if chunk_scan_hit:
+              signals.append(
+                  f"**`layerling.com` chunk scan hit:** `layerling:hello` found in `{live_hit}` on `https://layerling.com/?editor=1`."
+              )
+          if release_contains_merge:
+              signals.append(
+                  f"**Upstream release contains merge commit:** `henmedia/layerling` release `{latest_tag}` "
+                  f"contains merge commit `{merge_commit_sha}` (`compare` status: `{compare_status}`)."
+              )
+          signals_md = "\n".join(f"- {s}" for s in signals)
+
           pub_path = pathlib.Path("PUBLISHING.md")
           checklist = ""
           if pub_path.exists():
@@ -131,8 +169,8 @@ jobs:
 
           body = (
               f"`henmedia/layerling` PR [#2169](https://github.com/henmedia/layerling/pull/2169) "
-              f"is merged (merged at `{pr_merged_at}`) and `https://layerling.com/?editor=1` "
-              f"is serving embedding protocol v1 (`layerling:hello` found in `{live_hit}`).\n\n"
+              f"is merged (merged at `{pr_merged_at}`, commit `{merge_commit_sha}`) and embedding protocol v1 is live.\n\n"
+              f"### Signal(s) that fired\n{signals_md}\n\n"
               f"Follow the checklist below (from [`PUBLISHING.md`](../blob/main/PUBLISHING.md)) "
               f"to publish `v1.0.0` and enable automated OIDC publishing on Orca Cloud:\n\n"
               f"{checklist}\n"
