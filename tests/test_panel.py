@@ -177,12 +177,19 @@ class PanelTests(unittest.TestCase):
                 self.assertEqual(messages[-1]["designs"], [{"name": "Bracket", "changed": True}])
                 panel.on_message({"type": "export", "id": ""})
                 self.assertEqual((storage / "Downloads" / "Whole plate.3mf").read_bytes(), b"project")
-                self.assertIn("Saved to Downloads/Whole plate.3mf", messages[-1]["message"])
+                saved = str(storage / "Downloads" / "Whole plate.3mf")
+                self.assertEqual(messages[-1], {"type": "status", "message": f"Saved for layerling: {saved}",
+                                                "path": saved, "steps": module.IMPORT_STEPS})
+                # No tab page yet: kept for its next "ready".
+                self.assertEqual([m["path"] for m in module._pending_saved], [saved])
                 editor_messages = []
                 page = module.LayerlingPage()
                 with patch.object(page, "_start_watcher"), patch.object(page, "_cfg", return_value={}), \
                      patch.object(page, "post_message", editor_messages.append, create=True):
                     page.on_message({"action": "ready"})
+                    self.assertEqual([m["type"] for m in editor_messages], ["init", "saved_for_layerling"])
+                    self.assertEqual(editor_messages[-1]["path"], saved)
+                    self.assertEqual(module._pending_saved, [])
                     page.on_message({"action": "editor_state", "connected": True, "offers": True})
                     panel.on_message({"type": "export", "id": ""})
                     self.assertEqual(editor_messages[-1]["fileName"], "Whole plate.3mf")

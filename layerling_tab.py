@@ -64,6 +64,13 @@ OFFER_MEDIA_TYPES = {
     ".stp": "model/step",
 }
 _editor_state = (None, False, False)
+# The last "saved for layerling" message the tab page has not seen yet.
+_pending_saved: list[dict] = []
+# Inside OrcaSlicer, layerling's Import file chooser hides STL/3MF (its type
+# filter matches nothing in Orca's bundled GTK) and drag and drop into the
+# tab does not work, so the user types the path.
+IMPORT_STEPS = ("1. In layerling, open Import. 2. Click 'click to choose from your computer'. "
+                "3. In the file window press Ctrl+L, paste the path (Ctrl+V) and press Enter.")
 POLL_SECONDS = 2.0
 
 TAB_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
@@ -526,6 +533,19 @@ PAGE_HTML = r"""<!doctype html>
   [hidden] { display: none !important; }
   #info { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   #status { white-space: nowrap; }
+  #saved { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--fg); }
+  #saved[hidden] { display: none; }
+  #savedtext { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #savedpath { width: 28ch; padding: 3px 6px; font: 12px ui-monospace, monospace; }
+  #saved .x, #howtopanel .x { padding: 0 6px; border: 0; background: transparent; font-size: 16px; }
+  #howtopanel { flex: none; display: flex; align-items: flex-start; gap: 10px; padding: 8px 12px;
+                background: #2b3038; border-bottom: 1px solid #343942; }
+  #howtopanel[hidden] { display: none; }
+  #howtopanel p { margin: 0; flex: 1; }
+  #toast-actions { display: flex; gap: 6px; flex: none; }
+  #toast-actions:empty { display: none; }
+  #toast #toast-actions button { border: 1px solid rgba(255, 255, 255, .6); border-radius: 6px; padding: 2px 8px; font-size: 13px; line-height: 1.4; }
+  #toast.saved { background: #1a73e8; }
   #status.ok { color: var(--ok); } #status.bad { color: var(--bad); }
   .stage { flex: 1; position: relative; min-height: 0; }
   iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
@@ -546,6 +566,13 @@ PAGE_HTML = r"""<!doctype html>
     <span id="info" title="Send STL (STEP and OBJ work too): it is added to the plate as an object. 3MF is not sent: OrcaSlicer opens it as a project, which replaces the plate.">Connecting…</span>
     <span id="status"></span>
     <button id="addcopy" hidden title="Put one more copy of this design on the plate">Add another copy</button>
+    <span id="saved" hidden>
+      <span id="savedtext"></span>
+      <input id="savedpath" readonly hidden aria-label="Full path of the saved file">
+      <button id="copypath" title="Copy the full path, to paste in the file window">Copy path</button>
+      <button id="howto" aria-expanded="false" aria-controls="howtopanel">How to import</button>
+      <button id="saveddismiss" class="x" title="Dismiss" aria-label="Dismiss">×</button>
+    </span>
     <select id="source" title="Which layerling to show">
       <option value="web">layerling.com</option>
       <option value="local">Local layerling</option>
@@ -555,8 +582,9 @@ PAGE_HTML = r"""<!doctype html>
     <button id="reload" title="Reload layerling">⟳</button>
     <button id="logbtn" title="Show log">log</button>
   </div>
+  <div id="howtopanel" hidden><p id="howtosteps"></p><button id="howtoclose" class="x" title="Close" aria-label="Close">×</button></div>
   <div class="stage">
-    <div id="toast" role="status" aria-live="polite" hidden><span id="toast-text"></span><button id="toast-close" title="Close" aria-label="Close">×</button></div>
+    <div id="toast" role="status" aria-live="polite" hidden><span id="toast-text"></span><span id="toast-actions"></span><button id="toast-close" title="Close" aria-label="Close">×</button></div>
     <iframe id="app" allow="clipboard-read; clipboard-write; fullscreen"
             sandbox="allow-scripts allow-same-origin allow-downloads allow-forms allow-popups allow-modals"></iframe>
     <div id="down">
@@ -699,8 +727,13 @@ function armToast() {
   clearTimeout(toastTimer);
   if (!$('toast').hidden && $('toast').className !== 'failed' && !toastHover) toastTimer = setTimeout(hideToast, TOAST_MS);
 }
-function toast(text, kind) {
+function toast(text, kind, actions = []) {
   $('toast-text').textContent = text;
+  $('toast-actions').replaceChildren(...actions.map(([label, onclick]) => {
+    const button = document.createElement('button');
+    button.textContent = label; button.onclick = onclick;
+    return button;
+  }));
   $('toast').className = kind;
   $('toast').hidden = false;
   armToast();
@@ -708,6 +741,41 @@ function toast(text, kind) {
 $('toast').onmouseenter = () => { toastHover = true; clearTimeout(toastTimer); };
 $('toast').onmouseleave = () => { toastHover = false; armToast(); };
 $('toast-close').onclick = hideToast;
+
+// Where the Prepare panel saved a file for layerling's Import (when the editor
+// could not take it directly), with the full path to paste in the file window.
+let savedPath = '';
+function showHowto(open) {
+  $('howtopanel').hidden = !open;
+  $('howto').setAttribute('aria-expanded', String(open));
+}
+async function copySavedPath() {
+  try {
+    await navigator.clipboard.writeText(savedPath);
+    status('Path copied', 'ok');
+  } catch {
+    // No clipboard API in this web view: select the path so Ctrl+C copies it.
+    const field = $('savedpath');
+    field.hidden = false; field.focus(); field.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch {}
+    status(copied ? 'Path copied' : 'Press Ctrl+C to copy the path', copied ? 'ok' : '');
+  }
+}
+function savedForLayerling(msg) {
+  savedPath = msg.path;
+  const text = `Saved for layerling: ${msg.display}`;
+  $('savedtext').textContent = text; $('savedtext').title = msg.path;
+  $('savedpath').value = msg.path; $('savedpath').hidden = true;
+  $('howtosteps').textContent = msg.steps;
+  $('saved').hidden = false;
+  log(`saved for layerling: ${msg.path}`);
+  toast(text, 'saved', [['Copy path', copySavedPath], ['How to import', () => showHowto(true)]]);
+}
+$('copypath').onclick = copySavedPath;
+$('howto').onclick = () => showHowto($('howtopanel').hidden);
+$('howtoclose').onclick = () => showHowto(false);
+$('saveddismiss').onclick = () => { $('saved').hidden = true; showHowto(false); };
 
 function sent(msg) {
   if (!msg.ok) {
@@ -789,6 +857,9 @@ if (hasOrca) {
         break;
       case 'log':
         log(msg.text);
+        break;
+      case 'saved_for_layerling':
+        savedForLayerling(msg);
         break;
       case 'sent':
         sent(msg);
@@ -1053,6 +1124,8 @@ if orca is not None:
                     self._start_watcher()
                     self.post_message(init_message(self._cfg(), getattr(self, "_downloads", None),
                                                    CAN_SEND, os.path.exists(LAYERLING_APP)))
+                    if _pending_saved:
+                        self.post_message(_pending_saved.pop())
                 elif action == "editor_state" and _editor_state[0] is self:
                     connected = data.get("connected") is True
                     _editor_state = (self, connected, connected and data.get("offers") is True)
@@ -1104,6 +1177,8 @@ PANEL_HTML = r"""<!doctype html>
   select { display: block; width: 100%; margin: 0 0 6px; }
   #export { background: var(--accent); color: #1a1a1a; font-weight: 600; }
   #status { margin-top: 8px; }
+  #saved input { width: 100%; box-sizing: border-box; margin: 4px 0; font: 12px ui-monospace, monospace;
+                 background: #2b3038; color: var(--fg); border: 1px solid #4a505a; border-radius: 4px; padding: 3px 6px; }
 </style>
 <button id="refresh" type="button">Refresh</button>
 <h2>From layerling</h2>
@@ -1115,18 +1190,42 @@ PANEL_HTML = r"""<!doctype html>
 </select>
 <button id="export" type="button">Send</button>
 <p id="status" role="status"></p>
+<div id="saved" hidden>
+  <button id="copypath" type="button">Copy path</button> <span id="copied"></span>
+  <input id="savedpath" readonly hidden aria-label="Full path">
+  <p id="steps"></p>
+</div>
 <script>
   const $ = id => document.getElementById(id);
   const refresh = () => orca.postMessage({type: "refresh"});
   let refreshTimer;
   $("refresh").onclick = refresh;
   $("export").onclick = () => orca.postMessage({type: "export", id: $("target").value});
+  // The clipboard API may be missing in Orca's web view: then select the path for Ctrl+C.
+  $("copypath").onclick = async () => {
+    const path = $("savedpath").value;
+    try {
+      await navigator.clipboard.writeText(path);
+      $("copied").textContent = "Copied";
+    } catch {
+      const field = $("savedpath");
+      field.hidden = false; field.focus(); field.select();
+      let copied = false;
+      try { copied = document.execCommand("copy"); } catch {}
+      $("copied").textContent = copied ? "Copied" : "Press Ctrl+C";
+    }
+  };
   orca.onMessage(message => {
     if (message.type === "changed") {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(refresh, 250);
     } else if (message.type === "status") {
       $("status").textContent = message.message;
+      $("saved").hidden = !message.path;
+      $("savedpath").hidden = true;
+      $("copied").textContent = "";
+      $("savedpath").value = message.path || "";
+      $("steps").textContent = message.steps || "";
     } else if (message.type === "state") {
       const designs = $("designs");
       designs.replaceChildren();
@@ -1235,6 +1334,41 @@ def copy_panel_download(source: Path, downloads: Path) -> Path:
                 target.unlink(missing_ok=True)
                 raise
             return target
+
+
+def display_path(path) -> str:
+    """The path for showing: the home folder as ~."""
+    path = str(path)
+    home = str(Path.home())
+    if path == home or path.startswith(home.rstrip("/") + "/"):
+        return "~" + path[len(home.rstrip("/")):]
+    return path
+
+
+def saved_for_layerling_message(path) -> dict:
+    path = Path(path)
+    return {"type": "saved_for_layerling", "path": str(path), "name": path.name,
+            "display": display_path(path), "steps": IMPORT_STEPS}
+
+
+def announce_saved_for_layerling(path) -> bool:
+    """Tell the tab page where a file for layerling's Import was saved.
+
+    The panel and the page are separate capabilities; the page that last
+    said "ready" is in _editor_state. Without one (or if posting fails) the
+    message waits in _pending_saved for the page's next "ready".
+    """
+    message = saved_for_layerling_message(path)
+    page = _editor_state[0]
+    if page is not None:
+        try:
+            if page.post_message(message) is not False:
+                _pending_saved.clear()
+                return True
+        except Exception:
+            pass
+    _pending_saved[:] = [message]
+    return False
 
 
 def offer_to_editor(path: Path) -> bool:
@@ -1349,9 +1483,12 @@ if orca is not None:
                     raise ValueError("This object has no model parts to export.")
                 write_binary_stl(path, meshes)
             if offer_to_editor(path):
-                return "Sent to the layerling tab — open it and confirm"
+                return {"type": "status", "message": "Sent to the layerling tab — open it and confirm"}
             download = copy_panel_download(path, downloads_dir())
-            return f"Saved to Downloads/{download.name}. In the layerling tab: Import → choose it."
+            announce_saved_for_layerling(download)
+            saved = saved_for_layerling_message(download)
+            return {"type": "status", "message": f"Saved for layerling: {saved['display']}",
+                    "path": saved["path"], "steps": saved["steps"]}
 
         def on_message(self, data):
             if self._panel is None:
@@ -1373,8 +1510,7 @@ if orca is not None:
                     key = data.get("id")
                     if not isinstance(key, str) or (key and key not in targets):
                         raise ValueError("That object is no longer available. Refresh the list and try again.")
-                    message = self._export(targets.get(key))
-                    self._panel.post({"type": "status", "message": message})
+                    self._panel.post(self._export(targets.get(key)))
             except Exception as exc:
                 self._panel.post({"type": "status", "message": str(exc)})
 
