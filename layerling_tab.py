@@ -4,23 +4,13 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "layerling"
-# description = "layerling CAD as a tab in OrcaSlicer: design, then Send to plate - no export, no import."
+# description = "layerling CAD as a tab in OrcaSlicer: send exports from the editor to the plate."
 # author = "john"
-# version = "0.2.0"
+# version = "0.3.0"
 # ///
-"""layerling tab for OrcaSlicer (v0.2.0).
+"""Embed the layerling editor and import protocol v1 exports over D-Bus.
 
-The tab shows the layerling editor in an iframe - the home layerling server
-(the Omarchy app, http://127.0.0.1:47317) by default - and speaks layerling's
-embedding-host protocol with it (see HostSendButton.tsx in the patched
-layerling): the editor says hello, the tab answers that it is OrcaSlicer, and
-from then on layerling shows a "Send to OrcaSlicer" button. Its model (or the
-one the tab's own "Send to plate" asks for) comes back over postMessage, is
-written to a fixed staging file and handed over D-Bus to the Orca window that
-is already open.
-
-Fallback for a layerling without the protocol (layerling.com today): exports
-that land in ~/Downloads while the tab is open go onto the plate too.
+The Downloads watcher also supports editors without the protocol.
 """
 
 import base64
@@ -135,6 +125,34 @@ def describe(path: Path | None) -> dict | None:
     return {"name": path.name, "path": str(path), "size": st.st_size, "mtime": st.st_mtime}
 
 
+def validate_file_payload(data: dict) -> tuple[str, str, bytes]:
+    """Validate an export from the page before it reaches the staging file."""
+    name = data.get("fileName")
+    if not isinstance(name, str) or not isinstance(data.get("mediaType"), str):
+        raise ValueError("invalid file metadata")
+    basename = name.replace("\\", "/").rsplit("/", 1)[-1]
+    _, dot, extension = basename.rpartition(".")
+    ext = dot + extension.lower()
+    if not dot or extension.lower() not in SEND_FORMATS:
+        raise ValueError(f"unexpected file extension {ext!r}")
+
+    size = data.get("size")
+    if type(size) is not int or not 0 < size <= MAX_MODEL_BYTES:
+        raise ValueError("file is empty or exceeds the size limit")
+    encoded = data.get("base64")
+    if not isinstance(encoded, str) or len(encoded) != 4 * ((size + 2) // 3):
+        raise ValueError("invalid base64 length")
+    try:
+        payload = base64.b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise ValueError("invalid base64 payload") from exc
+    if len(payload) != size:
+        raise ValueError("file size does not match payload")
+
+    stem = re.sub(r"[\x00-\x1f\x7f-\x9f/\\]+", "_", name[:-len(ext)]).strip(" .")
+    return (stem or "layerling")[:120 - len(ext)] + ext, ext, payload
+
+
 # ------------------------------------------------------------------
 # Hand-off to the running OrcaSlicer
 # ------------------------------------------------------------------
@@ -226,8 +244,7 @@ PAGE_HTML = r"""<!doctype html>
 <body>
   <div class="bar">
     <b>layerling</b>
-    <button class="primary" id="send" disabled title="Put the design on the plate">Send to plate</button>
-    <span id="info">Connecting…</span>
+    <span id="info" title="STL is the default. A 3MF can open as a project and replace the plate.">Connecting…</span>
     <span id="status"></span>
     <select id="source" title="Which layerling to show">
       <option value="home">Home layerling</option>
@@ -248,20 +265,43 @@ PAGE_HTML = r"""<!doctype html>
     </div>
   </div>
   <pre id="log"></pre>
+<script>__HOST_MODULE__</script>
 <script>
 const SOURCES = __SOURCES__;
-const SEND_FORMAT = 'stl';  // a 3MF handed to Orca can open as a project and replace the plate
 const $ = (id) => document.getElementById(id);
 const log = (msg) => { const t = new Date().toLocaleTimeString(); $('log').textContent += `[${t}] ${msg}\n`; $('log').scrollTop = 1e9; };
 const hasOrca = typeof orca !== 'undefined' && orca && typeof orca.postMessage === 'function';
 const post = (m) => { if (hasOrca) orca.postMessage(m); else log('no orca bridge: ' + JSON.stringify(m).slice(0, 200)); };
 const status = (text, cls) => { $('status').textContent = text; $('status').className = cls || ''; };
 const info = (text) => { $('info').textContent = text; };
-let source = 'home', connected = false, requestSeq = 0, waitTimer = null;
+let source = 'home', waitTimer = null, loadSequence = 0;
 
-function frameWindow() { return $('app').contentWindow; }
-function toFrame(message) { const w = frameWindow(); if (w) w.postMessage(message, '*'); }
-function introduce() { toFrame({ type: 'layerling:host', version: 1, name: 'OrcaSlicer', format: SEND_FORMAT }); }
+const iframe = $('app');
+const host = createLayerlingHost({
+  window, iframe, name: 'OrcaSlicer', accepts: __SEND_FORMATS__, maxBytes: __MAX_MODEL_BYTES__,
+  onReady() {
+    info('Connected — use Export → Send to OrcaSlicer');
+    log('layerling answered the handshake');
+  },
+  onFile({ fileName, mediaType, size, data }) {
+    if (!hasOrca) return;
+    status('Sending…');
+    try {
+      const bytes = new Uint8Array(data);
+      const chunks = [];
+      // Multiples of three keep padding confined to the last base64 chunk.
+      const chunkSize = 3 * 8192;
+      for (let offset = 0; offset < size; offset += chunkSize) {
+        chunks.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
+      }
+      log(`file from layerling: ${fileName} (${size} bytes)`);
+      post({ action: 'file', fileName, mediaType, size, base64: chunks.join('') });
+    } catch (error) {
+      status('Not sent', 'bad');
+      log('could not send export: ' + error.message);
+    }
+  },
+});
 
 async function reachable(url) {
   // An opaque no-cors answer still proves the server is up; a refused connection rejects.
@@ -269,51 +309,26 @@ async function reachable(url) {
 }
 
 async function load(next) {
-  source = next; connected = false; $('send').disabled = true; clearTimeout(waitTimer);
+  const sequence = ++loadSequence;
+  source = next;
+  host.reset();
+  clearTimeout(waitTimer);
   $('source').value = source;
   const url = SOURCES[source];
-  if (source === 'home' && !(await reachable(url))) {
-    $('down').style.display = 'flex'; $('app').style.visibility = 'hidden';
+  const available = source !== 'home' || await reachable(url);
+  if (sequence !== loadSequence) return;
+  if (!available) {
+    $('down').style.display = 'flex'; iframe.style.visibility = 'hidden';
     info('Home layerling is not running');
-    waitTimer = setTimeout(() => load(source), 3000);  // comes up by itself once the app is started
+    waitTimer = setTimeout(() => load(next), 3000);
     return;
   }
-  $('down').style.display = 'none'; $('app').style.visibility = 'visible';
-  info(source === 'home' ? 'Loading home layerling…' : 'Loading layerling.com…');
-  $('app').src = url;
+  $('down').style.display = 'none'; iframe.style.visibility = 'visible';
+  info('Waiting for the editor handshake… Downloads fallback is available.');
+  iframe.src = url;
   log('loading ' + url);
 }
 
-function sendFromFrame() {
-  if (!connected) return;
-  status('Sending…');
-  toFrame({ type: 'layerling:request-model', version: 1, requestId: ++requestSeq, format: SEND_FORMAT });
-}
-
-window.addEventListener('message', (event) => {
-  if (event.source !== frameWindow() || !event.data || typeof event.data !== 'object') return;
-  const data = event.data;
-  if (data.type === 'layerling:hello') { introduce(); }
-  else if (data.type === 'layerling:ready') {
-    connected = true; $('send').disabled = false;
-    info('Connected: Send to plate here, or Send to OrcaSlicer in layerling');
-    log('layerling answered the handshake');
-  } else if (data.type === 'layerling:model') {
-    status('Sending…');
-    log(`model from layerling: ${data.fileName} (${data.format}, ${Math.round((data.bytes || 0) / 1024)} KB)`);
-    post({ action: 'model', fileName: data.fileName, format: data.format, base64: data.base64 });
-  } else if (data.type === 'layerling:error') {
-    status('Not sent', 'bad'); log('layerling: ' + data.message); $('log').style.display = 'block';
-  }
-});
-
-$('app').addEventListener('load', () => {
-  // The editor says hello when it mounts; introducing ourselves on load as well
-  // covers an editor that was quicker than this listener.
-  introduce();
-  if (!connected) info(source === 'web' ? 'layerling.com has no Send button yet: exports go onto the plate' : 'Waiting for layerling…');
-});
-$('send').onclick = sendFromFrame;
 $('source').onchange = () => { post({ action: 'source', value: $('source').value }); load($('source').value); };
 $('auto').onchange = () => post({ action: 'auto', value: $('auto').checked });
 $('reload').onclick = () => load(source);
@@ -355,7 +370,14 @@ if (hasOrca) {
 </script>
 </body>
 </html>
-""".replace("__SOURCES__", json.dumps(SOURCES))
+"""
+
+
+def page_html() -> str:
+    return (PAGE_HTML.replace("__SOURCES__", json.dumps(SOURCES))
+            .replace("__SEND_FORMATS__", json.dumps(SEND_FORMATS))
+            .replace("__MAX_MODEL_BYTES__", str(MAX_MODEL_BYTES))
+            .replace("__HOST_MODULE__", (HERE / "layerling_host.js").read_text(encoding="utf-8")))
 
 
 # ------------------------------------------------------------------
@@ -380,7 +402,7 @@ if orca is not None:
             return False
 
         def get_ui(self):
-            return PAGE_HTML
+            return page_html()
 
         # -- config -----------------------------------------------------
         def _cfg(self) -> dict:
@@ -404,6 +426,7 @@ if orca is not None:
             self._dir_mtime = folder_mtime(self._downloads)
             # Only exports made after the tab opened count: never an old download.
             self._seen = max(time.time(), (describe(newest_export(self._downloads)) or {}).get("mtime", 0.0))
+            self._delivery_lock = threading.Lock()
             self._stop = threading.Event()
             self._watcher = threading.Thread(target=self._watch, name="layerling-watch", daemon=True)
             self._watcher.start()
@@ -435,14 +458,15 @@ if orca is not None:
 
         # -- sending ----------------------------------------------------
         def _deliver(self, name: str, ext: str, write) -> None:
-            try:
-                target = staging_path(self._storage, ext)
-                with open(target, "wb") as dst:
-                    write(dst)
-            except Exception as exc:
-                self.post_message({"type": "sent", "ok": False, "error": f"could not stage {name}: {exc}"})
-                return
-            ok, via = hand_to_orca(target)
+            with self._delivery_lock:
+                try:
+                    target = staging_path(self._storage, ext)
+                    with open(target, "wb") as dst:
+                        write(dst)
+                except Exception as exc:
+                    self.post_message({"type": "sent", "ok": False, "error": f"could not stage {name}: {exc}"})
+                    return
+                ok, via = hand_to_orca(target)
             self.post_message({"type": "sent", "ok": ok, "name": name,
                                "via": via if ok else "", "error": "" if ok else via})
 
@@ -459,21 +483,13 @@ if orca is not None:
                         dst.write(chunk)
             self._deliver(source.name, ext, copy)
 
-        def _send_model(self, data: dict):
-            fmt = str(data.get("format") or "").lower()
-            name = re.sub(r"[\x00-\x1f/\\]+", "_", str(data.get("fileName") or f"layerling.{fmt}"))[:120]
-            if fmt not in SEND_FORMATS:
-                self.post_message({"type": "sent", "ok": False, "error": f"unexpected format {fmt!r}"})
-                return
+        def _send_export(self, data: dict):
             try:
-                payload = base64.b64decode(str(data.get("base64") or ""), validate=True)
-            except Exception:
-                self.post_message({"type": "sent", "ok": False, "error": "the model from layerling was not valid base64"})
+                name, ext, payload = validate_file_payload(data)
+            except ValueError as exc:
+                self.post_message({"type": "sent", "ok": False, "error": str(exc)})
                 return
-            if not payload or len(payload) > MAX_MODEL_BYTES:
-                self.post_message({"type": "sent", "ok": False, "error": f"model is empty or too large ({len(payload)} bytes)"})
-                return
-            self._deliver(name, f".{fmt}", lambda dst: dst.write(payload))
+            self._deliver(name, ext, lambda dst: dst.write(payload))
 
         def _start_layerling(self):
             try:
@@ -502,10 +518,10 @@ if orca is not None:
                 elif action == "source":
                     if data.get("value") in SOURCES:
                         self._set_cfg(source=data["value"])
-                elif action == "model":
+                elif action == "file":
                     self._start_watcher()
                     # Off the UI thread: decoding and writing a big model must not freeze Orca.
-                    threading.Thread(target=self._send_model, args=(data,), daemon=True).start()
+                    threading.Thread(target=self._send_export, args=(data,), daemon=True).start()
                 elif action == "start_layerling":
                     self._start_layerling()
             except Exception as exc:
@@ -525,7 +541,7 @@ if orca is not None:
                 process += [repr(send_command(path)) for path in staged]
                 orca.request_permissions(
                     threading=True,
-                    fs_read=[str(downloads), str(downloads / "*"),
+                    fs_read=[str(HERE / "layerling_host.js"), str(downloads), str(downloads / "*"),
                              str(Path.home() / ".config" / "user-dirs.dirs")],
                     fs_readwrite=[str(storage), str(storage / "*")],
                     process=process,

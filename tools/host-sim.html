@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Layerling host simulator</title>
+<style>
+  body { font: 1rem system-ui, sans-serif; margin: 1rem; }
+  input { width: min(34rem, 65vw); }
+  iframe { width: 100%; height: 70vh; border: 1px solid #888; }
+</style>
+<h1>Layerling host simulator</h1>
+<form>
+  <label>Editor URL <input type="url" required value="http://127.0.0.1:3000/?editor=1"></label>
+  <button>Load editor</button>
+</form>
+<p role="status" id="status"></p>
+<iframe title="Layerling editor"></iframe>
+<h2>Received files</h2>
+<ul></ul>
+<script>
+  const form = document.querySelector('form');
+  const iframe = document.querySelector('iframe');
+  const status = document.querySelector('#status');
+  const files = document.querySelector('ul');
+  const maxBytes = 300 * 1024 * 1024;
+  let origin;
+  let connected = false;
+
+  window.addEventListener('message', (event) => {
+    const message = event.data;
+    if (event.source !== iframe.contentWindow || !message ||
+        Object.getPrototypeOf(message) !== Object.prototype || message.version !== 1) return;
+
+    if (message.type === 'layerling:hello') {
+      if (origin !== event.origin) connected = false;
+      origin = event.origin;
+      event.source.postMessage({
+        type: 'layerling:host', version: 1, name: 'Host Simulator', accepts: ['stl', '3mf'],
+      }, event.origin === 'null' ? '*' : event.origin);
+      return;
+    }
+
+    if (origin === undefined || origin !== event.origin) return;
+    if (message.type === 'layerling:ready') {
+      connected = true;
+      status.textContent = 'Connected — use Export → Send to Host Simulator';
+    } else if (message.type === 'layerling:file' && connected &&
+        typeof message.fileName === 'string' && /\.(stl|3mf)$/i.test(message.fileName) &&
+        typeof message.mediaType === 'string' && message.data instanceof ArrayBuffer &&
+        message.size === message.data.byteLength && message.size > 0 && message.size <= maxBytes) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.download = message.fileName;
+      link.href = URL.createObjectURL(new Blob([message.data], { type: message.mediaType }));
+      link.textContent = message.fileName;
+      item.append(link, ` (${message.size} bytes)`);
+      files.append(item);
+    }
+  });
+
+  function loadEditor() {
+    origin = undefined;
+    connected = false;
+    status.textContent = 'Waiting for the editor handshake…';
+    iframe.src = form.querySelector('input').value;
+  }
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    loadEditor();
+  });
+  loadEditor();
+</script>
+</html>

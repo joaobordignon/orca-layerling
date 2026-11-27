@@ -3,5 +3,6 @@
 set -e
 dest="$HOME/.config/OrcaSlicer/orca_plugins/layerling-tab"
 mkdir -p "$dest"
-cp "$(dirname "$0")/layerling_tab.py" "$dest/"
+src=$(dirname "$0")
+cp "$src/layerling_tab.py" "$src/layerling_host.js" "$dest/"
 echo "installed to $dest - restart OrcaSlicer"
