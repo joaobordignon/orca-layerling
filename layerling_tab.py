@@ -4,13 +4,16 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "layerling"
-# description = "layerling CAD as a tab in OrcaSlicer: send exports from the editor to the plate."
-# author = "john"
-# version = "0.3.0"
+# description = "The layerling CAD editor as an OrcaSlicer tab: send exports straight to the plate."
+# author = "joaobordignon"
+# version = "1.0.0"
 # ///
 """Embed the layerling editor and import protocol v1 exports over D-Bus.
 
 The Downloads watcher also supports editors without the protocol.
+
+This is the source file. tools/build.py inlines layerling_host.js into
+HOST_MODULE and writes the single-file plugin to dist/layerling_linux.py.
 """
 
 import base64
@@ -29,13 +32,15 @@ except ImportError:  # imported outside OrcaSlicer (syntax check, tests)
     orca = None
 
 
-SOURCES = {
-    # ?editor=1 opens the design editor straight away instead of the start page.
-    "home": "http://127.0.0.1:47317/?editor=1",
-    "web": "https://layerling.com/?editor=1",
-}
-DEFAULT_SOURCE = "home"
+# ?editor=1 opens the design editor straight away instead of the start page.
+WEB_URL = "https://layerling.com/?editor=1"
+# The Omarchy layerling app serves the editor here while it runs.
+DEFAULT_LOCAL_URL = "http://127.0.0.1:47317/?editor=1"
+SOURCES = ("web", "local")
+DEFAULT_SOURCE = "web"
 LAYERLING_APP = "/usr/bin/layerling"
+# The D-Bus hand-off and the find(1) listing below are Linux-only for now.
+CAN_SEND = sys.platform.startswith("linux")
 MODEL_EXTS = (".stl", ".3mf", ".step", ".stp")
 SEND_FORMATS = ("stl", "3mf")
 MAX_MODEL_BYTES = 300 * 1024 * 1024
@@ -47,11 +52,51 @@ TAB_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"
 </svg>"""
 
 
+# Replaced with the contents of layerling_host.js by tools/build.py.
+HOST_MODULE = None
+
+# ------------------------------------------------------------------
+# Config
+# ------------------------------------------------------------------
+
+def valid_local_url(value) -> bool:
+    return (isinstance(value, str) and len(value) <= 2048
+            and re.fullmatch(r"https?://[^\s/?#]+[^\s]*", value) is not None)
+
+
+def read_config(cfg: dict) -> dict:
+    """Config with defaults filled in; older keys and bad values are ignored."""
+    source = cfg.get("source")
+    if source == "home":  # 0.x name of the local source
+        source = "local"
+    local_url = cfg.get("local_url")
+    return {
+        "source": source if source in SOURCES else DEFAULT_SOURCE,
+        "local_url": local_url if valid_local_url(local_url) else DEFAULT_LOCAL_URL,
+        "auto": bool(cfg.get("auto", True)),
+    }
+
+
+def init_message(cfg: dict, downloads: Path | None, can_send: bool, has_app: bool) -> dict:
+    cfg = read_config(cfg)
+    return {
+        "type": "init",
+        "sources": {"web": WEB_URL, "local": cfg["local_url"]},
+        "source": cfg["source"],
+        "auto": cfg["auto"],
+        "canSend": can_send,
+        "hasApp": has_app,
+        "downloads": str(downloads) if downloads else "",
+    }
+
+
 # ------------------------------------------------------------------
 # Paths
 # ------------------------------------------------------------------
 
+# Only the folder matters: a cloud install gets a generated file name.
 HERE = Path(__file__).resolve().parent
+_storage: list[Path] = []
 
 
 def downloads_dir() -> Path:
@@ -70,11 +115,27 @@ def downloads_dir() -> Path:
 
 
 def storage_dir() -> Path:
-    # The plugin's own folder, inside OrcaSlicer's: the same path while loading
-    # (when orca.host.plugin.storage() is not allowed) and later. It already
-    # exists, which matters: Orca's audit denies os.mkdir from worker threads
-    # and never saves a grant for it.
-    return HERE
+    """Where staged exports, the D-Bus helper and the tab icon go.
+
+    orca.host.plugin.storage() answers inside plugin callbacks such as
+    register_capabilities, but not in a page's on_message, so the first
+    answer is kept: the permissions declared at load name the same folder
+    that is written later. The folder is created here, on the loading thread,
+    because Orca's audit denies os.mkdir from worker threads and never saves
+    a grant for it. Without storage() (older builds, tests) the plugin's own
+    folder is used; it exists already.
+    """
+    if not _storage:
+        folder = HERE
+        try:
+            candidate = Path(os.path.realpath(os.fspath(orca.host.plugin.storage())))
+            candidate.mkdir(parents=True, exist_ok=True)
+            if candidate.is_dir():
+                folder = candidate
+        except Exception:
+            pass
+        _storage.append(folder)
+    return _storage[0]
 
 
 def staging_path(storage: Path, ext: str) -> Path:
@@ -182,20 +243,22 @@ exec dbus-send --session --type=method_call --dest="$name" "/$(printf '%s' "$nam
   "$name.AnotherInstance" "string:\"$(esc "$exe")\";\"$(esc "$f")\""
 """
 
-SEND_SCRIPT_PATH = HERE / "send_to_orca.sh"
+def send_script_path() -> Path:
+    return storage_dir() / "send_to_orca.sh"
 
 
 def write_send_script() -> None:
+    path = send_script_path()
     try:
-        if not SEND_SCRIPT_PATH.is_file() or SEND_SCRIPT_PATH.read_text(encoding="utf-8") != SEND_SCRIPT:
-            with open(SEND_SCRIPT_PATH, "w", encoding="utf-8") as out:
+        if not path.is_file() or path.read_text(encoding="utf-8") != SEND_SCRIPT:
+            with open(path, "w", encoding="utf-8") as out:
                 out.write(SEND_SCRIPT)
     except OSError as exc:
-        print(f"[layerling] could not write {SEND_SCRIPT_PATH}: {exc}", file=sys.stderr)
+        print(f"[layerling] could not write {path}: {exc}", file=sys.stderr)
 
 
 def send_command(model_path: Path) -> list[str]:
-    return ["/bin/sh", str(SEND_SCRIPT_PATH), str(model_path), orca_executable()]
+    return ["/bin/sh", str(send_script_path()), str(model_path), orca_executable()]
 
 
 def start_layerling_command() -> list[str]:
@@ -227,10 +290,14 @@ PAGE_HTML = r"""<!doctype html>
   body { display: flex; flex-direction: column; }
   .bar { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid #343942; flex: none; flex-wrap: wrap; }
   .bar b { color: var(--accent); }
-  button, select { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid #4a505a; background: #2b3038; color: var(--fg); cursor: pointer; }
+  button, select, input[type=url] { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid #4a505a; background: #2b3038; color: var(--fg); }
+  button, select { cursor: pointer; }
+  input[type=url] { width: 22ch; padding: 4px 8px; }
+  input[type=url]:invalid { border-color: var(--bad); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #1a1a1a; font-weight: 600; }
   button:disabled { opacity: .5; cursor: default; }
   label { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+  [hidden] { display: none !important; }
   #info { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   #status { white-space: nowrap; }
   #status.ok { color: var(--ok); } #status.bad { color: var(--bad); }
@@ -247,10 +314,11 @@ PAGE_HTML = r"""<!doctype html>
     <span id="info" title="STL is the default. A 3MF can open as a project and replace the plate.">Connecting…</span>
     <span id="status"></span>
     <select id="source" title="Which layerling to show">
-      <option value="home">Home layerling</option>
       <option value="web">layerling.com</option>
+      <option value="local">Local layerling</option>
     </select>
-    <label title="Exports that land in Downloads go onto the plate (for a layerling without Send to OrcaSlicer)"><input type="checkbox" id="auto" checked> exports too</label>
+    <input id="localurl" type="url" hidden required pattern="https?://.+" title="Address of your local layerling (Enter to load)">
+    <label id="autolabel" title="Exports that land in Downloads go onto the plate (for a layerling without Send to OrcaSlicer)"><input type="checkbox" id="auto" checked> exports too</label>
     <button id="reload" title="Reload layerling">⟳</button>
     <button id="logbtn" title="Show log">log</button>
   </div>
@@ -258,50 +326,70 @@ PAGE_HTML = r"""<!doctype html>
     <iframe id="app" allow="clipboard-read; clipboard-write; fullscreen"
             sandbox="allow-scripts allow-same-origin allow-downloads allow-forms allow-popups allow-modals"></iframe>
     <div id="down">
-      <h3 style="margin:0">Home layerling isn't running</h3>
-      <p>The tab shows the layerling app's server at 127.0.0.1:47317, which runs while the app is open.</p>
-      <button class="primary" id="start">Start layerling</button>
+      <h3 style="margin:0">Local layerling isn't running</h3>
+      <p id="downtext"></p>
+      <button class="primary" id="start" hidden>Start layerling</button>
+      <button id="useweb">Use layerling.com</button>
       <p id="downnote"></p>
     </div>
   </div>
   <pre id="log"></pre>
 <script>__HOST_MODULE__</script>
 <script>
-const SOURCES = __SOURCES__;
+const NO_SEND_TEXT = 'Sending to the plate works on Linux for now';
+const NO_SEND_HINT = 'Export (download) from layerling, then open the file in OrcaSlicer.';
+const HANDSHAKE_MS = 10000;
 const $ = (id) => document.getElementById(id);
 const log = (msg) => { const t = new Date().toLocaleTimeString(); $('log').textContent += `[${t}] ${msg}\n`; $('log').scrollTop = 1e9; };
 const hasOrca = typeof orca !== 'undefined' && orca && typeof orca.postMessage === 'function';
 const post = (m) => { if (hasOrca) orca.postMessage(m); else log('no orca bridge: ' + JSON.stringify(m).slice(0, 200)); };
 const status = (text, cls) => { $('status').textContent = text; $('status').className = cls || ''; };
-const info = (text) => { $('info').textContent = text; };
-let source = 'home', waitTimer = null, loadSequence = 0;
+const info = (text) => { $('info').textContent = text; $('info').title = text; };
+let sources = __SOURCES__;
+let source = 'web', canSend = false, connected = false, waitTimer = null, handshakeTimer = null, loadSequence = 0;
+let host = null;
 
 const iframe = $('app');
-const host = createLayerlingHost({
-  window, iframe, name: 'OrcaSlicer', accepts: __SEND_FORMATS__, maxBytes: __MAX_MODEL_BYTES__,
-  onReady() {
-    info('Connected — use Export → Send to OrcaSlicer');
-    log('layerling answered the handshake');
-  },
-  onFile({ fileName, mediaType, size, data }) {
-    if (!hasOrca) return;
-    status('Sending…');
-    try {
-      const bytes = new Uint8Array(data);
-      const chunks = [];
-      // Multiples of three keep padding confined to the last base64 chunk.
-      const chunkSize = 3 * 8192;
-      for (let offset = 0; offset < size; offset += chunkSize) {
-        chunks.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
+
+function createHost() {
+  return createLayerlingHost({
+    window, iframe, name: 'OrcaSlicer', accepts: __SEND_FORMATS__, maxBytes: __MAX_MODEL_BYTES__,
+    onReady() {
+      connected = true;
+      clearTimeout(handshakeTimer);
+      info('Connected — use Export → Send to OrcaSlicer');
+      log('layerling answered the handshake');
+    },
+    onFile({ fileName, mediaType, size, data }) {
+      if (!hasOrca) return;
+      status('Sending…');
+      try {
+        const bytes = new Uint8Array(data);
+        const chunks = [];
+        // Multiples of three keep padding confined to the last base64 chunk.
+        const chunkSize = 3 * 8192;
+        for (let offset = 0; offset < size; offset += chunkSize) {
+          chunks.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
+        }
+        log(`file from layerling: ${fileName} (${size} bytes)`);
+        post({ action: 'file', fileName, mediaType, size, base64: chunks.join('') });
+      } catch (error) {
+        status('Not sent', 'bad');
+        log('could not send export: ' + error.message);
       }
-      log(`file from layerling: ${fileName} (${size} bytes)`);
-      post({ action: 'file', fileName, mediaType, size, base64: chunks.join('') });
-    } catch (error) {
-      status('Not sent', 'bad');
-      log('could not send export: ' + error.message);
-    }
-  },
-});
+    },
+  });
+}
+
+function noHandshake() {
+  // An editor without protocol v1 (layerling.com until it ships it) never says hello.
+  if (connected || !canSend) return;
+  const where = source === 'web' ? 'layerling.com' : 'This layerling';
+  info($('auto').checked
+    ? `${where} doesn't offer Send to OrcaSlicer yet — export (download) an STL or 3MF and it goes onto the plate.`
+    : `${where} doesn't offer Send to OrcaSlicer yet — turn on "exports too" to put downloaded exports onto the plate.`);
+  log('no handshake from the editor; using the Downloads fallback');
+}
 
 async function reachable(url) {
   // An opaque no-cors answer still proves the server is up; a refused connection rejects.
@@ -310,39 +398,67 @@ async function reachable(url) {
 
 async function load(next) {
   const sequence = ++loadSequence;
-  source = next;
-  host.reset();
-  clearTimeout(waitTimer);
+  source = sources[next] ? next : 'web';
+  connected = false;
+  if (host) host.reset();
+  clearTimeout(waitTimer); clearTimeout(handshakeTimer);
   $('source').value = source;
-  const url = SOURCES[source];
-  const available = source !== 'home' || await reachable(url);
+  $('localurl').hidden = source !== 'local';
+  $('localurl').value = sources.local;
+  const url = sources[source];
+  const available = source !== 'local' || await reachable(url);
   if (sequence !== loadSequence) return;
   if (!available) {
     $('down').style.display = 'flex'; iframe.style.visibility = 'hidden';
-    info('Home layerling is not running');
-    waitTimer = setTimeout(() => load(next), 3000);
+    $('downtext').textContent = `The tab shows your local layerling at ${new URL(url).host}, which answers only while it runs.`;
+    info('Local layerling is not running');
+    waitTimer = setTimeout(() => load(source), 3000);
     return;
   }
   $('down').style.display = 'none'; iframe.style.visibility = 'visible';
-  info('Waiting for the editor handshake… Downloads fallback is available.');
+  if (canSend) {
+    info('Waiting for the editor handshake…');
+    handshakeTimer = setTimeout(noHandshake, HANDSHAKE_MS);
+  } else {
+    info(NO_SEND_HINT);
+  }
   iframe.src = url;
   log('loading ' + url);
 }
 
 $('source').onchange = () => { post({ action: 'source', value: $('source').value }); load($('source').value); };
-$('auto').onchange = () => post({ action: 'auto', value: $('auto').checked });
+$('localurl').onchange = () => {
+  const field = $('localurl');
+  if (!field.checkValidity()) { field.reportValidity(); return; }
+  sources.local = field.value.trim();
+  post({ action: 'local_url', value: sources.local });
+  load('local');
+};
+$('auto').onchange = () => { post({ action: 'auto', value: $('auto').checked }); if (!connected && canSend) noHandshake(); };
 $('reload').onclick = () => load(source);
 $('start').onclick = () => { $('downnote').textContent = 'Starting… the layerling window opens too; you can leave it in the background.'; post({ action: 'start_layerling' }); };
+$('useweb').onclick = () => { post({ action: 'source', value: 'web' }); load('web'); };
 $('logbtn').onclick = () => { const l = $('log'); l.style.display = l.style.display === 'block' ? 'none' : 'block'; };
 window.addEventListener('error', (e) => log('page error: ' + e.message));
+
+function init(msg) {
+  sources = msg.sources || sources;
+  canSend = !!msg.canSend;
+  $('auto').checked = !!msg.auto;
+  $('autolabel').hidden = !canSend;
+  $('start').hidden = !msg.hasApp;
+  // Without a way to send, no handshake: the editor then offers its normal download.
+  if (canSend && !host) host = createHost();
+  if (canSend) log(`plugin ready; exports watched in ${msg.downloads}`);
+  else { status(NO_SEND_TEXT); log('sending to the plate is not available on this system'); }
+  load(msg.source);
+}
 
 if (hasOrca) {
   orca.onMessage((msg) => {
     switch (msg.type) {
       case 'init':
-        log(`plugin ready; exports watched in ${msg.downloads}`);
-        $('auto').checked = !!msg.auto;
-        load(SOURCES[msg.source] ? msg.source : 'home');
+        init(msg);
         break;
       case 'new_export':
         log(`new export in Downloads: ${msg.file.name}`);
@@ -363,9 +479,10 @@ if (hasOrca) {
   });
   post({ action: 'ready' });
 } else {
-  info('orca bridge missing — not running inside OrcaSlicer');
+  // Opened outside OrcaSlicer (a browser, for testing): the handshake still runs.
   $('log').style.display = 'block';
-  load('home');
+  init({ canSend: true, hasApp: false, auto: false, source: 'web', downloads: '(none)' });
+  info('orca bridge missing — not running inside OrcaSlicer');
 }
 </script>
 </body>
@@ -373,11 +490,38 @@ if (hasOrca) {
 """
 
 
+def host_module() -> str:
+    if HOST_MODULE is not None:
+        return HOST_MODULE
+    # Source checkout only (tests, development): the built plugin has it inlined.
+    return (HERE / "layerling_host.js").read_text(encoding="utf-8")
+
+
 def page_html() -> str:
-    return (PAGE_HTML.replace("__SOURCES__", json.dumps(SOURCES))
+    return (PAGE_HTML.replace("__SOURCES__", json.dumps({"web": WEB_URL, "local": DEFAULT_LOCAL_URL}))
             .replace("__SEND_FORMATS__", json.dumps(SEND_FORMATS))
             .replace("__MAX_MODEL_BYTES__", str(MAX_MODEL_BYTES))
-            .replace("__HOST_MODULE__", (HERE / "layerling_host.js").read_text(encoding="utf-8")))
+            .replace("__HOST_MODULE__", host_module()))
+
+
+def permissions(can_send: bool = CAN_SEND) -> dict:
+    """What the plugin asks Orca for. Everything it writes is in storage_dir()."""
+    storage = storage_dir()
+    perms = {"fs_readwrite": [str(storage), str(storage / "*")]}  # tab icon (+ staging)
+    if not can_send:
+        return perms
+    downloads = downloads_dir()
+    staged = [staging_path(storage, ext) for ext in (".stl", ".3mf", ".step")]
+    process = [repr(list_command(downloads))] + [repr(send_command(path)) for path in staged]
+    if os.path.exists(LAYERLING_APP):
+        process.append(repr(start_layerling_command()))
+    perms.update(
+        threading=True,
+        fs_read=[str(downloads), str(downloads / "*"),
+                 str(Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs")],
+        process=process,
+    )
+    return perms
 
 
 # ------------------------------------------------------------------
@@ -419,7 +563,7 @@ if orca is not None:
 
         # -- Downloads fallback -----------------------------------------
         def _start_watcher(self):
-            if getattr(self, "_watcher", None) is not None:
+            if not CAN_SEND or getattr(self, "_watcher", None) is not None:
                 return
             self._downloads = downloads_dir()
             self._storage = storage_dir()
@@ -448,7 +592,7 @@ if orca is not None:
                     continue
                 self._seen = again["mtime"]
                 self.post_message({"type": "new_export", "file": again})
-                if self._cfg().get("auto", True):
+                if read_config(self._cfg())["auto"]:
                     self._send_file(Path(again["path"]))
 
         def __del__(self):
@@ -506,23 +650,21 @@ if orca is not None:
             try:
                 if action == "ready":
                     self._start_watcher()
-                    cfg = self._cfg()
-                    self.post_message({
-                        "type": "init",
-                        "downloads": str(self._downloads),
-                        "auto": bool(cfg.get("auto", True)),
-                        "source": cfg.get("source", DEFAULT_SOURCE),
-                    })
+                    self.post_message(init_message(self._cfg(), getattr(self, "_downloads", None),
+                                                   CAN_SEND, os.path.exists(LAYERLING_APP)))
                 elif action == "auto":
                     self._set_cfg(auto=bool(data.get("value")))
                 elif action == "source":
                     if data.get("value") in SOURCES:
                         self._set_cfg(source=data["value"])
-                elif action == "file":
+                elif action == "local_url":
+                    if valid_local_url(data.get("value")):
+                        self._set_cfg(local_url=data["value"])
+                elif action == "file" and CAN_SEND:
                     self._start_watcher()
                     # Off the UI thread: decoding and writing a big model must not freeze Orca.
                     threading.Thread(target=self._send_export, args=(data,), daemon=True).start()
-                elif action == "start_layerling":
+                elif action == "start_layerling" and os.path.exists(LAYERLING_APP):
                     self._start_layerling()
             except Exception as exc:
                 self.post_message({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
@@ -531,21 +673,12 @@ if orca is not None:
     class LayerlingPlugin(orca.base):
         def register_capabilities(self):
             # Declared once while loading: audited calls from worker threads are
-            # denied unless declared here.
-            write_send_script()
+            # denied unless declared here. storage_dir() is resolved here too,
+            # so the paths declared are the paths written later.
             try:
-                storage = storage_dir()
-                downloads = downloads_dir()
-                staged = [staging_path(storage, ext) for ext in (".stl", ".3mf", ".step")]
-                process = [repr(list_command(downloads)), repr(start_layerling_command())]
-                process += [repr(send_command(path)) for path in staged]
-                orca.request_permissions(
-                    threading=True,
-                    fs_read=[str(HERE / "layerling_host.js"), str(downloads), str(downloads / "*"),
-                             str(Path.home() / ".config" / "user-dirs.dirs")],
-                    fs_readwrite=[str(storage), str(storage / "*")],
-                    process=process,
-                )
+                orca.request_permissions(**permissions())
             except Exception as exc:
                 print(f"[layerling] permission declaration failed: {exc}", file=sys.stderr)
+            if CAN_SEND:
+                write_send_script()
             orca.register_capability(LayerlingPage)
