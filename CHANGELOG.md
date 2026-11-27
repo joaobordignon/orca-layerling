@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0).
 
+## [Unreleased]
+
+### Changed
+- The tab opens a new design: the source URLs are now
+  `https://layerling.com/?editor=1&new=1` and
+  `http://127.0.0.1:47317/?editor=1&new=1`. Each load of the editor (opening the
+  tab, reload, switching source) starts a new, saved, untitled design; earlier
+  designs are on layerling's start page. A local URL set in the config is used
+  as written.
+
 ## [1.0.0] - 2026-11-27
 
 ### Added

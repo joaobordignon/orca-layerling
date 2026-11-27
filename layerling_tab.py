@@ -32,10 +32,16 @@ except ImportError:  # imported outside OrcaSlicer (syntax check, tests)
     orca = None
 
 
-# ?editor=1 opens the design editor straight away instead of the start page.
-WEB_URL = "https://layerling.com/?editor=1"
-# The Omarchy layerling app serves the editor here while it runs.
-DEFAULT_LOCAL_URL = "http://127.0.0.1:47317/?editor=1"
+# ?editor=1 opens the design editor straight away instead of the start page;
+# &new=1 opens a new, saved, untitled design there (the editor's address then
+# becomes ?editor=1&project=<id>). Editors without &new=1 ignore it. Every load
+# of the iframe (opening the tab, reload, switching source) starts a new
+# design: the editor's address is cross-origin, so the tab cannot read the
+# project id to reopen it. Earlier designs are on layerling's start page.
+WEB_URL = "https://layerling.com/?editor=1&new=1"
+# The Omarchy layerling app serves the editor here while it runs. A local URL
+# the user sets in the config is used exactly as written.
+DEFAULT_LOCAL_URL = "http://127.0.0.1:47317/?editor=1&new=1"
 SOURCES = ("web", "local")
 DEFAULT_SOURCE = "web"
 LAYERLING_APP = "/usr/bin/layerling"
@@ -324,7 +330,7 @@ PAGE_HTML = r"""<!doctype html>
     </select>
     <input id="localurl" type="url" hidden required pattern="https?://.+" title="Address of your local layerling (Enter to load)">
     <label id="autolabel" title="Exports that land in Downloads go onto the plate (for a layerling without Send to OrcaSlicer)"><input type="checkbox" id="auto"> exports too</label>
-    <button id="reload" title="Reload layerling">⟳</button>
+    <button id="reload" title="Reload layerling (starts a new design)">⟳</button>
     <button id="logbtn" title="Show log">log</button>
   </div>
   <div class="stage">

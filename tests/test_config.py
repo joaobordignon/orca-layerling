@@ -11,8 +11,8 @@ class ConfigTests(unittest.TestCase):
     def test_defaults_to_layerling_com(self):
         cfg = plugin.read_config({})
         self.assertEqual(cfg, {"source": "web", "local_url": plugin.DEFAULT_LOCAL_URL, "auto": False})
-        self.assertEqual(plugin.WEB_URL, "https://layerling.com/?editor=1")
-        self.assertEqual(plugin.DEFAULT_LOCAL_URL, "http://127.0.0.1:47317/?editor=1")
+        self.assertEqual(plugin.WEB_URL, "https://layerling.com/?editor=1&new=1")
+        self.assertEqual(plugin.DEFAULT_LOCAL_URL, "http://127.0.0.1:47317/?editor=1&new=1")
 
     def test_old_and_bad_values(self):
         self.assertEqual(plugin.read_config({"source": "home"})["source"], "local")
@@ -23,6 +23,12 @@ class ConfigTests(unittest.TestCase):
         url = "http://192.168.1.20:47317/?editor=1"
         self.assertEqual(plugin.read_config({"local_url": url, "auto": True}),
                          {"source": "web", "local_url": url, "auto": True})
+
+    def test_user_local_url_is_kept_as_written(self):
+        for url in ("http://192.168.1.20:47317/?editor=1", "http://box:8080/", "https://cad.example/x?project=42"):
+            with self.subTest(url=url):
+                self.assertEqual(plugin.read_config({"local_url": url})["local_url"], url)
+                self.assertEqual(plugin.init_message({"local_url": url}, None, True, False)["sources"]["local"], url)
 
     def test_init_message(self):
         msg = plugin.init_message({"source": "local", "local_url": "http://box:1/"}, Path("/d"), False, True)
