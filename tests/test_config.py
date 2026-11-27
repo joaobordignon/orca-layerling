@@ -97,7 +97,9 @@ class PermissionTests(unittest.TestCase):
     def test_linux_declares_what_it_runs_and_writes(self):
         with patch.object(plugin.os.path, "exists", return_value=False):
             perms = plugin.permissions(can_send=True)
-        self.assertEqual(perms["fs_readwrite"], ["/data/layerling", "/data/layerling/*"])
+        self.assertIn("/data/layerling", perms["fs_readwrite"])
+        self.assertIn("/data/layerling/*", perms["fs_readwrite"])
+        self.assertIn("/data/layerling/outbox/*", perms["fs_read"])
         self.assertTrue(perms["threading"])
         sends = [p for p in perms["process"] if "send_to_orca.sh" in p]
         self.assertEqual(len(sends), 3)
@@ -111,9 +113,13 @@ class PermissionTests(unittest.TestCase):
         with patch.object(plugin.os.path, "exists", return_value=True):
             self.assertIn(repr([plugin.LAYERLING_APP]), plugin.permissions(can_send=True)["process"])
 
-    def test_other_systems_ask_only_for_storage(self):
-        self.assertEqual(plugin.permissions(can_send=False),
-                         {"fs_readwrite": ["/data/layerling", "/data/layerling/*"]})
+    def test_other_systems_can_export_from_the_panel(self):
+        with patch.object(plugin, "downloads_dir", return_value=Path("/downloads")):
+            perms = plugin.permissions(can_send=False)
+        self.assertIn("/data/layerling/outbox/*", perms["fs_readwrite"])
+        self.assertIn("/downloads/*", perms["fs_readwrite"])
+        self.assertNotIn("process", perms)
+        self.assertNotIn("threading", perms)
 
 
 if __name__ == "__main__":
