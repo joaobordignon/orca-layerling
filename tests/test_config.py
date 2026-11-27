@@ -95,7 +95,8 @@ class PermissionTests(unittest.TestCase):
         plugin._storage[:] = self.saved
 
     def test_linux_declares_what_it_runs_and_writes(self):
-        with patch.object(plugin.os.path, "exists", return_value=False):
+        with patch.object(plugin.sys, "platform", "linux"), \
+             patch.object(plugin.os.path, "exists", return_value=False):
             perms = plugin.permissions(can_send=True)
         for path in ("/data/layerling", "/data/layerling/*", "/data/layerling/designs", "/data/layerling/designs/*",
                      "/data/layerling/send_path.txt", "/data/layerling/outbox/*"):
@@ -105,7 +106,10 @@ class PermissionTests(unittest.TestCase):
         sends = [p for p in perms["process"] if "send_to_orca.sh" in p]
         # One fixed command: the file to send travels in send_path.txt.
         self.assertEqual(sends, [repr(["/bin/sh", "/data/layerling/send_to_orca.sh", plugin.orca_executable()])])
-        self.assertEqual(len(perms["process"]), 2)  # + the Downloads listing
+        browser = [repr(["xdg-open", url]) for url in plugin.PANEL_LINKS.values()]
+        self.assertEqual(perms["process"], browser + [
+            repr(plugin.list_command(plugin.downloads_dir())), *sends,
+        ])
         self.assertNotIn(repr([plugin.LAYERLING_APP]), perms["process"])
         self.assertFalse(any("layerling_host.js" in p for p in perms["fs_read"]))
 
@@ -113,8 +117,15 @@ class PermissionTests(unittest.TestCase):
         with patch.object(plugin.os.path, "exists", return_value=True):
             self.assertIn(repr([plugin.LAYERLING_APP]), plugin.permissions(can_send=True)["process"])
 
+    def test_macos_declares_only_the_browser_commands(self):
+        with patch.object(plugin.sys, "platform", "darwin"):
+            perms = plugin.permissions(can_send=False)
+        self.assertEqual(perms["process"], [repr(["open", url]) for url in plugin.PANEL_LINKS.values()])
+        self.assertTrue(perms["threading"])
+
     def test_other_systems_can_export_from_the_panel(self):
-        with patch.object(plugin, "downloads_dir", return_value=Path("/downloads")):
+        with patch.object(plugin.sys, "platform", "win32"), \
+             patch.object(plugin, "downloads_dir", return_value=Path("/downloads")):
             perms = plugin.permissions(can_send=False)
         self.assertIn("/data/layerling/outbox/*", perms["fs_readwrite"])
         self.assertIn("/downloads/*", perms["fs_readwrite"])

@@ -86,6 +86,52 @@ class MeshTests(unittest.TestCase):
             np.testing.assert_array_equal(faces, CUBE_FACES)
 
 
+class PanelLinkTests(unittest.TestCase):
+    def test_guide_and_footer_keys(self):
+        expected = {
+            "site": "https://layerling.com/",
+            "github": "https://github.com/henmedia/layerling",
+            "guide": "https://layerling.com/guide",
+            "sponsors": "https://github.com/sponsors/henmedia",
+            "kofi": "https://ko-fi.com/henmedia",
+        }
+        self.assertEqual(plugin.PANEL_LINKS, expected)
+        guide, footer = plugin.PANEL_HTML.split("<footer>", 1)
+        self.assertIn('<details id="quick-guide">', guide)
+        self.assertIn("<summary>Quick guide</summary>", guide)
+        self.assertIn('data-url-key="guide">Full layerling guide', guide)
+        self.assertIn("Ctrl+L → Ctrl+V → Enter", guide)
+        for key in expected:
+            self.assertIn(f'data-url-key="{key}"', footer)
+        self.assertIn("This plugin is unofficial and not made by the layerling authors.", footer)
+
+    def test_open_fixed_browser_commands(self):
+        url = "https://github.com/sponsors/henmedia"
+        for platform, command in (("linux", "xdg-open"), ("darwin", "open")):
+            with self.subTest(platform=platform), patch.object(plugin.sys, "platform", platform), \
+                 patch.object(plugin.subprocess, "Popen") as spawn:
+                spawn.return_value.wait.return_value = 0
+                self.assertIsNone(plugin.open_panel_url("sponsors"))
+                spawn.assert_called_once_with([command, url])
+                spawn.return_value.wait.assert_called_once_with(timeout=5)
+        with patch.object(plugin.sys, "platform", "win32"), patch.object(
+                plugin.os, "startfile", create=True) as startfile:
+            self.assertIsNone(plugin.open_panel_url("sponsors"))
+            startfile.assert_called_once_with(url)
+
+    def test_unknown_keys_are_ignored_and_failures_return_fixed_url(self):
+        fallback = {"type": "link-fallback", "url": "https://layerling.com/guide"}
+        with patch.object(plugin.sys, "platform", "linux"), \
+             patch.object(plugin.subprocess, "Popen") as spawn:
+            for key in ("https://example.com/", "unknown", None, []):
+                self.assertIsNone(plugin.open_panel_url(key))
+            spawn.assert_not_called()
+            spawn.return_value.wait.return_value = 1
+            self.assertEqual(plugin.open_panel_url("guide"), fallback)
+            spawn.side_effect = PermissionError
+            self.assertEqual(plugin.open_panel_url("guide"), fallback)
+
+
 class PanelTests(unittest.TestCase):
     def test_downloads_names_are_unique_and_excluded_from_watcher(self):
         with tempfile.TemporaryDirectory() as tmp:

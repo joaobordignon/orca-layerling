@@ -904,6 +904,43 @@ def page_html() -> str:
             .replace("__HOST_MODULE__", host_module()))
 
 
+PANEL_LINKS = {
+    "site": WEB_URL,
+    "github": "https://github.com/henmedia/layerling",
+    "guide": "https://layerling.com/guide",
+    "sponsors": "https://github.com/sponsors/henmedia",
+    "kofi": "https://ko-fi.com/henmedia",
+}
+
+
+def browser_command(url: str) -> list[str] | None:
+    if sys.platform.startswith("linux"):
+        return ["xdg-open", url]
+    if sys.platform == "darwin":
+        return ["open", url]
+    return None
+
+
+def open_panel_url(key) -> dict | None:
+    """Open a known link and return a copyable fallback if the launch fails."""
+    url = PANEL_LINKS.get(key) if isinstance(key, str) else None
+    if url is None:
+        return None
+    try:
+        if sys.platform == "win32":
+            os.startfile(url)
+            return None
+        command = browser_command(url)
+        if command and subprocess.Popen(command).wait(timeout=5) == 0:
+            return None
+    except subprocess.TimeoutExpired:
+        # xdg-open can stay alive while the browser window is open.
+        return None
+    except (OSError, RuntimeError):
+        pass
+    return {"type": "link-fallback", "url": url}
+
+
 def permissions(can_send: bool = CAN_SEND) -> dict:
     """Declare storage writes and the Prepare panel’s Downloads destination."""
     storage = storage_dir()
@@ -915,11 +952,15 @@ def permissions(can_send: bool = CAN_SEND) -> dict:
         "fs_readwrite": [str(storage), str(storage / "*"), outbox, str(downloads / "*")],
         "fs_read": [outbox],
     }
+    browser_processes = [repr(command) for url in PANEL_LINKS.values()
+                         if (command := browser_command(url)) is not None]
+    if browser_processes:
+        perms.update(process=browser_processes, threading=True)
     if not can_send:
         return perms
     designs = designs_dir(storage)
     perms["fs_readwrite"] += [str(designs), str(designs / "*"), str(send_path_file())]
-    process = [repr(list_command(downloads)), repr(send_command())]
+    process = [*browser_processes, repr(list_command(downloads)), repr(send_command())]
     if os.path.exists(XDG_USER_DIR):
         process.append(repr(xdg_download_command()))
     if os.path.exists(LAYERLING_APP):
@@ -1168,8 +1209,17 @@ PANEL_HTML = r"""<!doctype html>
 <meta charset="utf-8">
 <style>
   :root { color-scheme: dark; --bar: #1f2329; --fg: #e8eaed; --muted: #9aa0a6; --accent: #ff9f1c; }
-  body { margin: 0; padding: 10px 12px; background: var(--bar); color: var(--fg);
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bar); color: var(--fg);
          font: 13px/1.4 system-ui, sans-serif; overflow-wrap: anywhere; }
+  main { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
+  footer { flex-shrink: 0; padding: 6px 12px; border-top: 1px solid #343942; color: var(--muted); font-size: 11px; }
+  footer p { margin: 2px 0; }
+  .link { display: inline; padding: 0; border: 0; background: transparent; color: inherit; text-decoration: underline; }
+  #quick-guide { margin-top: 10px; }
+  #quick-guide summary { cursor: pointer; font-weight: 600; }
+  #quick-guide ol { padding-left: 20px; margin: 4px 0; }
+  #quick-guide li { border: 0; padding: 3px 0; }
+  #quick-guide .link { color: var(--accent); }
   h2 { font-size: 14px; margin: 10px 0 6px; }
   ul { margin: 0; padding: 0; list-style: none; }
   li { padding: 6px 0; border-bottom: 1px solid #343942; }
@@ -1191,6 +1241,7 @@ PANEL_HTML = r"""<!doctype html>
   .path-field { width: 100%; box-sizing: border-box; margin: 4px 0; font: 12px ui-monospace, monospace;
                  background: #2b3038; color: var(--fg); border: 1px solid #4a505a; border-radius: 4px; padding: 3px 6px; }
 </style>
+<main>
 <button id="refresh" type="button">Refresh</button>
 <h2>From layerling</h2>
 <ul id="designs"></ul>
@@ -1218,6 +1269,30 @@ PANEL_HTML = r"""<!doctype html>
   <h2>Recent files for layerling</h2>
   <ul id="recentfiles"></ul>
 </section>
+<details id="quick-guide">
+  <summary>Quick guide</summary>
+  <ol>
+    <li>Open the <strong>layerling</strong> tab and create or open a design. The start page lists your designs.</li>
+    <li>Choose Export → STL → <strong>Send to OrcaSlicer</strong>. Open Prepare to see it on the plate.</li>
+    <li>To change it, edit in the layerling tab and send it again with the same name. In Prepare, right-click the object → More → <strong>Reload from disk</strong>. Its position and settings stay.</li>
+    <li>To edit a plate object in layerling, pick it here and click <strong>Send</strong>. If a file is saved, click <strong>Copy full path</strong>. In the layerling tab, go to Import → click to choose → Ctrl+L → Ctrl+V → Enter. If it was sent directly, open the tab and confirm.</li>
+  </ol>
+  <button class="link" type="button" data-url-key="guide">Full layerling guide</button>
+</details>
+</main>
+<footer>
+  <p><button class="link" type="button" data-url-key="site">layerling.com</button> ·
+    <button class="link" type="button" data-url-key="github">GitHub</button> ·
+    <button class="link" type="button" data-url-key="guide">Guide</button></p>
+  <p>Support layerling: <button class="link" type="button" data-url-key="sponsors">GitHub Sponsors</button> ·
+    <button class="link" type="button" data-url-key="kofi">Ko-fi</button></p>
+  <p>This plugin is unofficial and not made by the layerling authors.</p>
+  <div id="link-fallback" hidden>
+    <p role="status">Couldn’t open the browser. Copy the link to open it manually.</p>
+    <input id="link-url" class="path-field" type="text" readonly aria-label="Link URL">
+    <button id="copylink" type="button">Copy link</button>
+  </div>
+</footer>
 <script>
   const $ = id => document.getElementById(id);
   const refresh = () => orca.postMessage({type: "refresh"});
@@ -1238,7 +1313,7 @@ PANEL_HTML = r"""<!doctype html>
     }
   }
 
-  function bindCopy(button, field) {
+  function bindCopy(button, field, label = "Copy full path") {
     let timer;
     button.onclick = async () => {
       clearTimeout(timer);
@@ -1246,7 +1321,7 @@ PANEL_HTML = r"""<!doctype html>
       const copied = await copyFullPath(field, navigator.clipboard, () => document.execCommand("copy"));
       if (field.value !== path) return;
       button.textContent = copied ? "Copied ✓" : "Press Ctrl+C";
-      if (copied) timer = setTimeout(() => { button.textContent = "Copy full path"; }, 2000);
+      if (copied) timer = setTimeout(() => { button.textContent = label; }, 2000);
     };
   }
 
@@ -1280,12 +1355,28 @@ PANEL_HTML = r"""<!doctype html>
     }
   }
 
+  const guide = $("quick-guide");
+  try { guide.open = localStorage.getItem("layerling.quickGuideOpen") === "true"; } catch {}
+  guide.ontoggle = () => {
+    try { localStorage.setItem("layerling.quickGuideOpen", String(guide.open)); } catch {}
+  };
+  document.querySelectorAll("[data-url-key]").forEach(button => {
+    button.onclick = () => {
+      $("link-fallback").hidden = true;
+      orca.postMessage({action: "open_url", key: button.dataset.urlKey});
+    };
+  });
+  bindCopy($("copylink"), $("link-url"), "Copy link");
   bindCopy($("copypath"), $("savedpath"));
   $("dismiss").onclick = () => { $("saved").hidden = true; };
   orca.onMessage(message => {
     if (message.type === "changed") {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(refresh, 250);
+    } else if (message.type === "link-fallback") {
+      $("link-url").value = message.url;
+      $("copylink").textContent = "Copy link";
+      $("link-fallback").hidden = false;
     } else if (message.type === "saved") {
       $("status").textContent = "";
       $("savedname").textContent = message.name;
@@ -1596,13 +1687,36 @@ if orca is not None:
             return {"type": "saved", "name": saved["name"], "path": saved["path"],
                     "recent": self._recent_files(saved["path"])}
 
+        def _open_link(self, key):
+            if not isinstance(key, str) or key not in PANEL_LINKS:
+                return
+            panel = self._panel
+
+            def launch():
+                fallback = open_panel_url(key)
+                if fallback:
+                    panel.post(fallback)
+
+            if browser_command(PANEL_LINKS[key]):
+                try:
+                    threading.Thread(target=launch, daemon=True).start()
+                except (OSError, RuntimeError):
+                    panel.post({"type": "link-fallback", "url": PANEL_LINKS[key]})
+            else:
+                launch()
+
         def on_message(self, data):
             if self._panel is None:
                 return
             try:
                 if isinstance(data, str):
                     data = json.loads(data)
-                if not isinstance(data, dict) or data.get("type") not in ("refresh", "export"):
+                if not isinstance(data, dict):
+                    return
+                if data.get("action") == "open_url":
+                    self._open_link(data.get("key"))
+                    return
+                if data.get("type") not in ("refresh", "export"):
                     return
                 model = orca.host.model()
                 objects = model.objects()

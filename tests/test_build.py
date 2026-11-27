@@ -121,15 +121,33 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const script = require('node:fs').readFileSync(0, 'utf8');
 const elements = new Map();
+const sent = [];
+const guideLink = {dataset: {urlKey: 'guide'}};
+const storage = new Map();
+let receive;
 const context = vm.createContext({
-  document: {getElementById: id => {
-    if (!elements.has(id)) elements.set(id, {});
-    return elements.get(id);
-  }},
-  orca: {onMessage() {}, postMessage() {}},
+  document: {
+    getElementById: id => {
+      if (!elements.has(id)) elements.set(id, {});
+      return elements.get(id);
+    },
+    querySelectorAll: () => [guideLink],
+  },
+  localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
+  orca: {onMessage: fn => { receive = fn; }, postMessage: data => sent.push(data)},
 });
 vm.runInContext(script, context);
 const copy = vm.runInContext('copyFullPath', context);
+const guide = elements.get('quick-guide');
+assert.equal(guide.open, false);
+guide.open = true;
+guide.ontoggle();
+assert.equal(storage.get('layerling.quickGuideOpen'), 'true');
+guideLink.onclick();
+assert.deepEqual({...sent.at(-1)}, {action: 'open_url', key: 'guide'});
+receive({type: 'link-fallback', url: 'https://layerling.com/guide'});
+assert.equal(elements.get('link-fallback').hidden, false);
+assert.equal(elements.get('link-url').value, 'https://layerling.com/guide');
 (async () => {
   const events = [];
   const path = '/home/user/Downloads/part.stl';
