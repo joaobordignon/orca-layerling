@@ -10,7 +10,7 @@ from plugin_under_test import plugin
 class ConfigTests(unittest.TestCase):
     def test_defaults_to_layerling_com(self):
         cfg = plugin.read_config({})
-        self.assertEqual(cfg, {"source": "web", "local_url": plugin.DEFAULT_LOCAL_URL, "auto": True})
+        self.assertEqual(cfg, {"source": "web", "local_url": plugin.DEFAULT_LOCAL_URL, "auto": False})
         self.assertEqual(plugin.WEB_URL, "https://layerling.com/?editor=1")
         self.assertEqual(plugin.DEFAULT_LOCAL_URL, "http://127.0.0.1:47317/?editor=1")
 
@@ -21,16 +21,22 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertEqual(plugin.read_config({"local_url": url})["local_url"], plugin.DEFAULT_LOCAL_URL)
         url = "http://192.168.1.20:47317/?editor=1"
-        self.assertEqual(plugin.read_config({"local_url": url, "auto": False}),
-                         {"source": "web", "local_url": url, "auto": False})
+        self.assertEqual(plugin.read_config({"local_url": url, "auto": True}),
+                         {"source": "web", "local_url": url, "auto": True})
 
     def test_init_message(self):
         msg = plugin.init_message({"source": "local", "local_url": "http://box:1/"}, Path("/d"), False, True)
         self.assertEqual(msg, {
             "type": "init", "sources": {"web": plugin.WEB_URL, "local": "http://box:1/"},
-            "source": "local", "auto": True, "canSend": False, "hasApp": True, "downloads": "/d",
+            "source": "local", "auto": False, "canSend": False, "hasApp": True, "downloads": "/d",
         })
         self.assertEqual(plugin.init_message({}, None, True, False)["downloads"], "")
+        self.assertTrue(plugin.init_message({"auto": True}, None, True, False)["auto"])
+
+    def test_downloads_fallback_off_by_default(self):
+        self.assertFalse(plugin.read_config({})["auto"])
+        self.assertIn('<input type="checkbox" id="auto">', plugin.page_html())
+        self.assertNotIn('id="auto" checked', plugin.page_html())
 
     def test_page_text(self):
         html = plugin.page_html()

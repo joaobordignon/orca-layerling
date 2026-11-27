@@ -73,7 +73,8 @@ def read_config(cfg: dict) -> dict:
     return {
         "source": source if source in SOURCES else DEFAULT_SOURCE,
         "local_url": local_url if valid_local_url(local_url) else DEFAULT_LOCAL_URL,
-        "auto": bool(cfg.get("auto", True)),
+        # Off by default: while on, any model downloaded by any app goes onto the plate.
+        "auto": bool(cfg.get("auto", False)),
     }
 
 
@@ -114,6 +115,10 @@ def downloads_dir() -> Path:
     return home / "Downloads"
 
 
+# Where orca.host.plugin.storage() answers (seen in plugins installed from
+# Orca Cloud, OrcaSlicer 2.5): in register_capabilities and other plugin
+# callbacks, yes; in a page's on_message, no; at import time, no. For a cloud
+# install it is orca_plugins/plugin_data/_subscribed/<user>/<key>/.
 def storage_dir() -> Path:
     """Where staged exports, the D-Bus helper and the tab icon go.
 
@@ -318,7 +323,7 @@ PAGE_HTML = r"""<!doctype html>
       <option value="local">Local layerling</option>
     </select>
     <input id="localurl" type="url" hidden required pattern="https?://.+" title="Address of your local layerling (Enter to load)">
-    <label id="autolabel" title="Exports that land in Downloads go onto the plate (for a layerling without Send to OrcaSlicer)"><input type="checkbox" id="auto" checked> exports too</label>
+    <label id="autolabel" title="Exports that land in Downloads go onto the plate (for a layerling without Send to OrcaSlicer)"><input type="checkbox" id="auto"> exports too</label>
     <button id="reload" title="Reload layerling">⟳</button>
     <button id="logbtn" title="Show log">log</button>
   </div>
