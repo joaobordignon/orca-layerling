@@ -5,7 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0).
 
-## [Unreleased]
+## [1.0.1] - 2026-12-14
+
+### Known issue
+- **Designs made in the layerling tab are not kept after OrcaSlicer closes**
+  ([#5](https://github.com/joaobordignon/orca-layerling/issues/5)). The tab's
+  web view keeps a framed page's storage in memory only. This release does not
+  fix it; it adds a warning to the tab, the README and the listing. Use **Back
+  up all** on layerling's start page before closing.
 
 ### Documentation
 - Troubleshooting note for a web view crash seen on NVIDIA with Wayland and

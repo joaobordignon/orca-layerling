@@ -1,11 +1,16 @@
 # orca-layerling
 
-layerling tab for OrcaSlicer 2.5 on Linux, version 1.0.0. The tab shows the
+layerling tab for OrcaSlicer 2.5 on Linux, version 1.0.1. The tab shows the
 layerling editor next to Prepare / Preview / Device, sends your designs
 straight onto the plate, and a panel in Prepare sends plate objects back to
 layerling.
 
 An unofficial community plugin, not made by the layerling authors.
+
+> **Warning: designs made in the tab are not kept.** They are lost when
+> OrcaSlicer closes ([#5](https://github.com/joaobordignon/orca-layerling/issues/5)).
+> Before closing, click **Back up all** on layerling's start page; next time,
+> click **Restore backup**.
 
 ## What it is
 

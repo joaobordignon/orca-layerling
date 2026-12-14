@@ -6,7 +6,7 @@
 # name = "layerling"
 # description = "The layerling CAD editor as an OrcaSlicer tab: send exports straight to the plate."
 # author = "joaobordignon"
-# version = "1.0.0"
+# version = "1.0.1"
 # ///
 """Embed the layerling editor and import protocol v1 exports over D-Bus.
 
@@ -550,6 +550,7 @@ PAGE_HTML = r"""<!doctype html>
   #toast #toast-actions button { border: 1px solid rgba(255, 255, 255, .6); border-radius: 6px; padding: 2px 8px; font-size: 13px; line-height: 1.4; }
   #toast.saved { background: #1a73e8; }
   #status.ok { color: var(--ok); } #status.bad { color: var(--bad); }
+  #nokeep { flex: none; margin: 0; padding: 6px 10px; background: #5c3b00; color: #ffe2b0; border-bottom: 1px solid #8a5a00; }
   .stage { flex: 1; position: relative; min-height: 0; }
   iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
   #toast { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10; max-width: min(640px, calc(100% - 32px));
@@ -586,6 +587,8 @@ PAGE_HTML = r"""<!doctype html>
     <button id="logbtn" title="Show log">log</button>
   </div>
   <div id="howtopanel" hidden><p id="howtosteps"></p><button id="howtoclose" class="x" title="Close" aria-label="Close">×</button></div>
+  <p id="nokeep" role="note"><b>Designs made in this tab are not kept:</b> they are lost when OrcaSlicer closes.
+    Before closing, click <b>Back up all</b> on layerling's start page; next time, click <b>Restore backup</b>.</p>
   <div class="stage">
     <div id="toast" role="status" aria-live="polite" hidden><span id="toast-text"></span><span id="toast-actions"></span><button id="toast-close" title="Close" aria-label="Close">×</button></div>
     <iframe id="app" allow="clipboard-read; clipboard-write; fullscreen"
