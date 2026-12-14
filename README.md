@@ -149,6 +149,35 @@ five files it saved for layerling in the plugin config. The Downloads fallback
 ("exports too") is off by default and only catches new files that land in
 Downloads after the tab was opened, never older files.
 
+## Troubleshooting
+
+### The tab goes blank or crashes (NVIDIA on Wayland)
+
+On NVIDIA with Wayland, some OrcaSlicer packages (the launcher of Arch's
+`orca-slicer-bin`, for one) switch OpenGL to Mesa's Zink driver, and the tab's
+web view inherits that. We have seen the web view crash there once, with a
+stack overflow inside Mesa (26.3.1, NVIDIA 620.85.02, WebKitGTK 2.54.3).
+OrcaSlicer kept running. The cause is not confirmed.
+
+If it happens to you, close OrcaSlicer and start it with Zink turned off:
+
+```sh
+ZINK_DISABLE_OVERRIDE=1 orca-slicer
+```
+
+This applies only to launchers that read that variable. To keep it for the app
+menu too, copy the desktop entry and add the variable:
+
+```sh
+mkdir -p ~/.local/share/applications
+sed 's|^Exec=|Exec=env ZINK_DISABLE_OVERRIDE=1 |' \
+  /usr/share/applications/orca-slicer.desktop \
+  > ~/.local/share/applications/orca-slicer.desktop
+```
+
+The launcher turns Zink on to work around NVIDIA problems in OrcaSlicer's own
+3D view. If Prepare or Preview misbehaves afterwards, delete the copied file.
+
 ## Development
 
 Build:
