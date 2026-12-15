@@ -188,7 +188,7 @@ class TextTests(unittest.TestCase):
         self.assertIn('<button id="addcopy" hidden', html)
         self.assertIn(">Add another copy</button>", html)
         self.assertIn("action: 'add_copy', name:", html)
-        self.assertIn("action: 'send_download', path: msg.file.path", html)
+        self.assertIn("action: 'send_download', ref: msg.ref", html)
         self.assertIn("status(msg.text, 'ok')", html)
         self.assertIn('<div id="toast" role="status" aria-live="polite" hidden>', html)
         self.assertIn('<button id="toast-close" title="Close" aria-label="Close">×</button>', html)
@@ -294,6 +294,14 @@ class FakeOrca(types.ModuleType):
         )
 
 
+def as_own_page(page):
+    """Send like the plugin's own page: it is on top and adds its token."""
+    page.get_ui()
+    page._on_top = True
+    receive = page.on_message
+    page.on_message = lambda msg: receive({**msg, "token": page._token})
+
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "sending is Linux-only")
 class PageCapabilityTests(unittest.TestCase):
     """on_message reads the plate on the UI thread, then hands over or updates."""
@@ -312,6 +320,7 @@ class PageCapabilityTests(unittest.TestCase):
         self.mod.LayerlingPage._start_watcher = lambda page: None
         self.page = self.mod.LayerlingPage()
         self.page._delivery_lock = threading.Lock()
+        as_own_page(self.page)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -384,14 +393,16 @@ class PageCapabilityTests(unittest.TestCase):
         download = self.storage / "dl" / "Lid.STP"
         download.parent.mkdir()
         download.write_bytes(b"step data")
-        self.page.on_message({"action": "send_download", "path": str(download)})
+        self.page.on_message({"action": "send_download", "ref": "r1"})
         self.assertEqual(self.page.messages, [])  # not announced by the watcher
-        self.page._announced = str(download)
-        msg = self.send({"action": "send_download", "path": str(download)})
+        self.page._announced = ("r1", str(download))
+        self.page.on_message({"action": "send_download", "ref": "other", "path": str(download)})
+        self.assertEqual(self.page.messages, [])
+        msg = self.send({"action": "send_download", "ref": "r1"})
         self.assertEqual((msg["ok"], msg["updated"], msg["name"]), (True, False, "Lid.step"))
         self.assertEqual((self.storage / "designs" / "Lid.step").read_bytes(), b"step data")
         self.page.messages.clear()
-        self.page.on_message({"action": "send_download", "path": str(download)})  # only once
+        self.page.on_message({"action": "send_download", "ref": "r1"})  # only once
         self.assertEqual(self.page.messages, [])
 
 

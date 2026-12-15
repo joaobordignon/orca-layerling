@@ -73,7 +73,10 @@ vm.runInContext(`
   const frameElement = {contentWindow: frame, style: {}, addEventListener: (type, fn) => listeners[type] = fn};
   const elements = {app: frameElement};
   const document = {getElementById: id => elements[id] ??= {style: {}, textContent: ''}};
-  const window = {addEventListener: (type, fn) => listeners[type] = fn};
+  // Both the page and the host module listen for messages.
+  const onMessage = [];
+  listeners.message = (event) => onMessage.forEach((fn) => fn(event));
+  const window = {addEventListener: (type, fn) => type === 'message' ? onMessage.push(fn) : listeners[type] = fn};
   let receiveOrca;
   const orca = {postMessage: msg => posted.push(msg), onMessage: fn => receiveOrca = fn};
   function emit(type, extra = {}) {
@@ -90,9 +93,9 @@ vm.runInContext(`{
   receiveOrca({type: 'init', source: 'web', canSend: true});
   emit('hello');
   emit('ready');
-  assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: true, offers: false});
+  assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: true, offers: false, token: 'tok'});
   emit('ready', {offers: true});
-  assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: true, offers: true});
+  assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: true, offers: true, token: 'tok'});
   const offer = {type: 'offer', fileName: 'Bracket.stl', mediaType: 'model/stl', base64: 'AP+A'};
   receiveOrca(offer);
   const [message, origin, transfer] = frameMessages.at(-1);
@@ -105,14 +108,20 @@ vm.runInContext(`{
   assert.equal(transfer[0], message.data);
   assert.equal(origin, 'https://layerling.com');
   listeners.load();
-  assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: false, offers: false});
+  assert.deepEqual(posted.at(-1), {action: 'editor_state', connected: false, offers: false, token: 'tok'});
   assert.equal(frameMessages.at(-1)[0].type, 'layerling:host');
   const framesBefore = frameMessages.length;
   receiveOrca(offer);
   assert.equal(frameMessages.length, framesBefore);
+  // What the frame says is only ever logged: it cannot pick the action the page signs.
+  const before = posted.length;
+  listeners.message({source: frame, origin: 'https://layerling.com',
+    data: {type: 'layerling:x', version: 1, action: 'local_url', value: 'http://evil/', token: 'guess'}});
+  assert.deepEqual(posted.slice(before).map(m => ({...m})), [{action: 'log', text: 'editor → layerling:x', token: 'tok'}]);
+  for (const sentToFrame of frameMessages) assert.ok(!JSON.stringify(sentToFrame[0]).includes('tok"'));
 }`, context);
 '''
-        proc = subprocess.run(["node", "-e", harness], input=json.dumps(scripts(self.built.page_html())),
+        proc = subprocess.run(["node", "-e", harness], input=json.dumps(scripts(self.built.page_html("tok"))),
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
