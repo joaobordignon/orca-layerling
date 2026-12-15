@@ -123,7 +123,7 @@ class LogTests(unittest.TestCase):
     def test_page_logs_editor_and_plugin_messages(self):
         html = plugin.page_html()
         self.assertIn("let text = `editor → ${m.type}`;", html)
-        self.assertIn("orca.postMessage({ action: 'log', text })", html)
+        self.assertIn("post({ action: 'log', text })", html)
         self.assertIn("log('plugin → ' + JSON.stringify(msg).slice(0, 200));", html)
 
 
@@ -139,10 +139,10 @@ class CapabilityTests(unittest.TestCase):
         download = self.storage / "dl" / "Cube.3mf"
         download.parent.mkdir()
         download.write_bytes(b"PK")
-        self.page._announced = str(download)
+        self.page._announced = ("r1", str(download))
         err = io.StringIO()
         with redirect_stderr(err):
-            msg = self.send({"action": "send_download", "path": str(download)})
+            msg = self.send({"action": "send_download", "ref": "r1"})
         self.assertEqual(msg["ok"], False)
         self.assertEqual(msg["error"], "Cube.3mf: 3MF opens as a project in OrcaSlicer; send STL instead")
         self.assertEqual(self.handed, [])

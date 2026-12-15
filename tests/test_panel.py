@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 
 from plugin_under_test import PATH, load, plugin
+from test_roundtrip import as_own_page
 
 
 CUBE_VERTICES = np.array([
@@ -242,6 +243,7 @@ class PanelTests(unittest.TestCase):
                 self.assertEqual([m["path"] for m in module._pending_saved], [saved])
                 editor_messages = []
                 page = module.LayerlingPage()
+                as_own_page(page)
                 with patch.object(page, "_start_watcher"), patch.object(page, "_cfg", return_value={}), \
                      patch.object(page, "post_message", editor_messages.append, create=True):
                     page.on_message({"action": "ready"})

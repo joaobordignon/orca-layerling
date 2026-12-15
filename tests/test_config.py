@@ -28,16 +28,16 @@ class ConfigTests(unittest.TestCase):
         for url in ("http://192.168.1.20:47317/?editor=1", "http://box:8080/", "https://cad.example/x?project=42"):
             with self.subTest(url=url):
                 self.assertEqual(plugin.read_config({"local_url": url})["local_url"], url)
-                self.assertEqual(plugin.init_message({"local_url": url}, None, True, False)["sources"]["local"], url)
+                self.assertEqual(plugin.init_message({"local_url": url}, True, False)["sources"]["local"], url)
 
     def test_init_message(self):
-        msg = plugin.init_message({"source": "local", "local_url": "http://box:1/"}, Path("/d"), False, True)
+        msg = plugin.init_message({"source": "local", "local_url": "http://box:1/"}, False, True)
         self.assertEqual(msg, {
             "type": "init", "sources": {"web": plugin.WEB_URL, "local": "http://box:1/"},
-            "source": "local", "auto": False, "canSend": False, "hasApp": True, "downloads": "/d",
+            "source": "local", "auto": False, "canSend": False, "hasApp": True,
         })
-        self.assertEqual(plugin.init_message({}, None, True, False)["downloads"], "")
-        self.assertTrue(plugin.init_message({"auto": True}, None, True, False)["auto"])
+        self.assertNotIn("downloads", msg)
+        self.assertTrue(plugin.init_message({"auto": True}, True, False)["auto"])
 
     def test_downloads_fallback_off_by_default(self):
         self.assertFalse(plugin.read_config({})["auto"])

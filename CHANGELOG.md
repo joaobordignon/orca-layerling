@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.1] - 2026-12-14
 
+### Security
+- The tab accepts messages from its own page only.
+
 ### Known issue
 - **Designs made in the layerling tab are not kept after OrcaSlicer closes**
   ([#5](https://github.com/joaobordignon/orca-layerling/issues/5)). The tab's

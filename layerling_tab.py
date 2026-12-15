@@ -17,9 +17,11 @@ HOST_MODULE and writes the single-file plugin to dist/layerling_linux.py.
 """
 
 import base64
+import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import struct
 import subprocess
@@ -108,7 +110,7 @@ def read_config(cfg: dict) -> dict:
     }
 
 
-def init_message(cfg: dict, downloads: Path | None, can_send: bool, has_app: bool) -> dict:
+def init_message(cfg: dict, can_send: bool, has_app: bool) -> dict:
     cfg = read_config(cfg)
     return {
         "type": "init",
@@ -117,7 +119,6 @@ def init_message(cfg: dict, downloads: Path | None, can_send: bool, has_app: boo
         "auto": cfg["auto"],
         "canSend": can_send,
         "hasApp": has_app,
-        "downloads": str(downloads) if downloads else "",
     }
 
 
@@ -355,6 +356,11 @@ def log_summary(msg) -> str:
     except Exception:
         text = repr(msg)
     return text[:300]
+
+
+def error_text(exc: Exception) -> str:
+    """What went wrong, without the file path an OSError puts in its text."""
+    return (isinstance(exc, OSError) and exc.strerror) or str(exc)
 
 
 def validate_file_payload(data: dict) -> tuple[str, str, bytes]:
@@ -611,7 +617,9 @@ const HANDSHAKE_MS = 10000;
 const $ = (id) => document.getElementById(id);
 const log = (msg) => { const t = new Date().toLocaleTimeString(); $('log').textContent += `[${t}] ${msg}\n`; $('log').scrollTop = 1e9; };
 const hasOrca = typeof orca !== 'undefined' && orca && typeof orca.postMessage === 'function';
-const post = (m) => { if (hasOrca) orca.postMessage(m); else log('no orca bridge: ' + JSON.stringify(m).slice(0, 200)); };
+// Any page shown in this tab gets the orca bridge; the plugin obeys only this token.
+const PAGE_TOKEN = __PAGE_TOKEN__;
+const post = (m) => { if (hasOrca) orca.postMessage({ ...m, token: PAGE_TOKEN }); else log('no orca bridge: ' + JSON.stringify(m).slice(0, 200)); };
 const status = (text, cls) => { $('status').textContent = text; $('status').className = cls || ''; };
 const info = (text) => { $('info').textContent = text; $('info').title = text; };
 let sources = __SOURCES__;
@@ -812,7 +820,7 @@ window.addEventListener('message', (event) => {
   if (m.fileName !== undefined) text += ` ${m.fileName}`;
   if (m.size !== undefined) text += ` (${m.size} bytes)`;
   log(text);
-  if (hasOrca) orca.postMessage({ action: 'log', text });
+  if (hasOrca) post({ action: 'log', text });
   // The host module ignores formats it did not offer; say why for a 3MF.
   if (m.type === 'layerling:file' && typeof m.fileName === 'string' && /\.3mf$/i.test(m.fileName)) {
     status(PROJECT_3MF_TEXT, 'bad');
@@ -827,7 +835,7 @@ function init(msg) {
   $('autolabel').hidden = !canSend;
   $('start').hidden = !msg.hasApp;
   if (!host) host = createHost();
-  if (canSend) log(`plugin ready; exports watched in ${msg.downloads}`);
+  if (canSend) log('plugin ready; exports are watched in Downloads');
   else { status(NO_SEND_TEXT); log('sending to the plate is not available on this system'); }
   load(msg.source);
 }
@@ -847,7 +855,10 @@ if (hasOrca) {
   window.addEventListener('pagehide', () => {
     if (host) host.reset();
     disconnectEditor();
+    post({ action: 'bye' });
   });
+  // "Back" can restore this page without running its scripts again.
+  window.addEventListener('pageshow', (event) => { if (event.persisted) post({ action: 'resume' }); });
   orca.onMessage((msg) => {
     log('plugin → ' + JSON.stringify(msg).slice(0, 200));
     switch (msg.type) {
@@ -859,7 +870,7 @@ if (hasOrca) {
         break;
       case 'new_export':
         log(`new export in Downloads: ${msg.file.name}`);
-        if (msg.send) post({ action: 'send_download', path: msg.file.path });
+        if (msg.send) post({ action: 'send_download', ref: msg.ref });
         break;
       case 'log':
         log(msg.text);
@@ -883,7 +894,7 @@ if (hasOrca) {
 } else {
   // Opened outside OrcaSlicer (a browser, for testing): the handshake still runs.
   $('log').style.display = 'block';
-  init({ canSend: true, hasApp: false, auto: false, source: 'web', downloads: '(none)' });
+  init({ canSend: true, hasApp: false, auto: false, source: 'web' });
   info('orca bridge missing — not running inside OrcaSlicer');
 }
 </script>
@@ -899,8 +910,9 @@ def host_module() -> str:
     return (HERE / "layerling_host.js").read_text(encoding="utf-8")
 
 
-def page_html() -> str:
-    return (PAGE_HTML.replace("__SOURCES__", json.dumps({"web": WEB_URL, "local": DEFAULT_LOCAL_URL}))
+def page_html(token: str = "") -> str:
+    return (PAGE_HTML.replace("__PAGE_TOKEN__", json.dumps(token))
+            .replace("__SOURCES__", json.dumps({"web": WEB_URL, "local": DEFAULT_LOCAL_URL}))
             .replace("__SEND_FORMATS__", json.dumps(SEND_FORMATS))
             .replace("__PROJECT_3MF_TEXT__", json.dumps(PROJECT_3MF_TEXT))
             .replace("__MAX_MODEL_BYTES__", str(MAX_MODEL_BYTES))
@@ -998,7 +1010,10 @@ if orca is not None:
             return False
 
         def get_ui(self):
-            return page_html()
+            # A new token for each page: only the page built here holds it.
+            self._token = secrets.token_hex(16)
+            self._on_top = False
+            return page_html(self._token)
 
         # -- config -----------------------------------------------------
         def _cfg(self) -> dict:
@@ -1046,10 +1061,14 @@ if orca is not None:
                 self._seen = again["mtime"]
                 send = read_config(self._cfg())["auto"]
                 if send:
-                    self._announced = again["path"]
+                    ref = secrets.token_hex(8)
+                    self._announced = (ref, again["path"])
                 # The plate may only be read on the UI thread, so the page
                 # sends it back as "send_download" and on_message goes on.
-                self.post_message({"type": "new_export", "file": again, "send": send})
+                message = {"type": "new_export", "file": {"name": again["name"]}, "send": send}
+                if send:
+                    message["ref"] = ref
+                self.post_message(message)
 
         def __del__(self):
             stop = getattr(self, "_stop", None)
@@ -1079,14 +1098,14 @@ if orca is not None:
                 try:
                     write = prepare() if prepare is not None else None
                 except Exception as exc:
-                    self.post_message({"type": "sent", "ok": False, "error": str(exc)})
+                    self.post_message({"type": "sent", "ok": False, "error": error_text(exc)})
                     return
                 try:
                     if write is not None:
                         with open(target, "wb") as dst:
                             write(dst)
                 except Exception as exc:
-                    self.post_message({"type": "sent", "ok": False, "error": f"could not stage {name}: {exc}"})
+                    self.post_message({"type": "sent", "ok": False, "error": f"could not stage {name}: {error_text(exc)}"})
                     return
                 ok, via = (True, "updated in place") if updated else hand_to_orca(target)
             text = sent_text(name, updated) if ok else ""
@@ -1151,13 +1170,46 @@ if orca is not None:
                 self.post_message({"type": "started", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
         def post_message(self, msg):
+            # OrcaSlicer delivers to whatever page the tab shows, so nothing is
+            # pushed unless the plugin's own page is there. Results wait for it.
+            with self._gate():
+                if not getattr(self, "_on_top", False):
+                    if msg.get("type") in ("sent", "started"):
+                        self._held = [*getattr(self, "_held", []), msg][-5:]
+                    print(f"[layerling] page is away, not delivered: {msg.get('type')}", file=sys.stderr)
+                    return False
             # Everything the tab is told also goes to Orca's log.
             print(f"[layerling] → page: {log_summary(msg)}", file=sys.stderr)
             return super().post_message(msg)
 
+        def _gate(self):
+            # Send workers and the UI thread both touch the waiting results.
+            return self.__dict__.setdefault("_lock", threading.Lock())
+
+        def _deliver_waiting(self):
+            """The page is back: push what waited for it."""
+            with self._gate():
+                self._on_top = True
+                held, self._held = getattr(self, "_held", []), []
+            if _pending_saved:
+                held.append(_pending_saved.pop())
+            for message in held:
+                self.post_message(message)
+
+        def _from_own_page(self, data) -> bool:
+            """Check and remove the token; it never reaches a log."""
+            expected = getattr(self, "_token", None)
+            given = data.pop("token", None)
+            return (bool(expected) and isinstance(given, str)
+                    and hmac.compare_digest(given.encode(), expected.encode()))
+
         def on_message(self, data):
             global _editor_state
             if not isinstance(data, dict):
+                return
+            data = dict(data)
+            if not self._from_own_page(data):
+                print("[layerling] ignored a message without the page token", file=sys.stderr)
                 return
             action = data.get("action")
             if action == "log":
@@ -1168,11 +1220,17 @@ if orca is not None:
             try:
                 if action == "ready":
                     _editor_state = (self, False, False)
+                    self._on_top = True
                     self._start_watcher()
-                    self.post_message(init_message(self._cfg(), getattr(self, "_downloads", None),
-                                                   CAN_SEND, os.path.exists(LAYERLING_APP)))
-                    if _pending_saved:
-                        self.post_message(_pending_saved.pop())
+                    self.post_message(init_message(self._cfg(), CAN_SEND, os.path.exists(LAYERLING_APP)))
+                    self._deliver_waiting()
+                elif action == "resume":
+                    _editor_state = (self, False, False)
+                    self._deliver_waiting()
+                elif action == "bye":
+                    self._on_top = False
+                    if _editor_state[0] is self:
+                        _editor_state = (self, False, False)
                 elif action == "editor_state" and _editor_state[0] is self:
                     connected = data.get("connected") is True
                     _editor_state = (self, connected, connected and data.get("offers") is True)
@@ -1194,10 +1252,10 @@ if orca is not None:
                     self._add_copy(data.get("name"))
                 elif action == "send_download" and CAN_SEND:
                     # Only the file the watcher announced, once.
-                    path = data.get("path")
-                    if path and path == getattr(self, "_announced", None):
+                    announced = getattr(self, "_announced", None)
+                    if announced and data.get("ref") == announced[0]:
                         self._announced = None
-                        self._send_download(Path(path))
+                        self._send_download(Path(announced[1]))
                 elif action == "start_layerling" and os.path.exists(LAYERLING_APP):
                     self._start_layerling()
             except Exception as exc:
