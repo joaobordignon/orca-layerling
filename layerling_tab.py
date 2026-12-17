@@ -6,7 +6,7 @@
 # name = "layerling"
 # description = "The layerling CAD editor as an OrcaSlicer tab: send exports straight to the plate."
 # author = "joaobordignon"
-# version = "1.0.1"
+# version = "1.0.2"
 # ///
 """Embed the layerling editor and import protocol v1 exports over D-Bus.
 
@@ -605,7 +605,8 @@ PAGE_HTML = r"""<!doctype html>
     <button id="logbtn" title="Show log">log</button>
   </div>
   <div id="howtopanel" hidden><p id="howtosteps"></p><button id="howtoclose" class="x" title="Close" aria-label="Close">×</button></div>
-  <p id="nokeep" role="note"><b>Designs made in this tab are not kept:</b> they are lost when OrcaSlicer closes.
+  <p id="nokeep" role="note"><b>Designs made here are not kept:</b> they are lost when OrcaSlicer closes.
+    This happens with a layerling older than 1.205.0, or when it could not be reached.
     Before closing, click <b>Back up all</b> on layerling's start page; next time, click <b>Restore backup</b>.</p>
   <div class="stage">
     <div id="toast" role="status" aria-live="polite" hidden><span id="toast-text"></span><span id="toast-actions"></span><button id="toast-close" title="Close" aria-label="Close">×</button></div>
@@ -1116,6 +1117,7 @@ if orca is not None:
             self._shell_token = secrets.token_hex(16)
             self._sent_names = set()
             self._on_top = False
+            self._shell_source = None
             return page_html(self._token)
 
         # -- config -----------------------------------------------------
@@ -1315,6 +1317,10 @@ if orca is not None:
                         return role
             return None
 
+        def _current_source(self) -> tuple:
+            cfg = read_config(self._cfg())
+            return cfg["source"], WEB_URL if cfg["source"] == "web" else cfg["local_url"]
+
         def settings(self) -> dict:
             cfg = read_config(self._cfg())
             return {**{key: cfg[key] for key in ("source", "local_url", "auto")}, "canSend": CAN_SEND}
@@ -1349,8 +1355,7 @@ if orca is not None:
             print(f"[layerling] page → {log_summary(data)}", file=sys.stderr)
             try:
                 if action == "shell_ready" and role == "shell":
-                    cfg = read_config(self._cfg())
-                    url = WEB_URL if cfg["source"] == "web" else cfg["local_url"]
+                    _source, url = getattr(self, "_shell_source", None) or self._current_source()
                     # Past the gate: nothing else may go until the toolbar says "ready".
                     self._push({"type": "shell_toolbar", "url": url, "html": page_html(shelled=True)})
                 elif action == "ready":
@@ -1359,11 +1364,15 @@ if orca is not None:
                     self._start_watcher()
                     init = init_message(self._cfg(), CAN_SEND, os.path.exists(LAYERLING_APP))
                     if role == "page":
+                        # The shell page is opened from this address and stays on it
+                        # until a restart, whatever the panel saves meanwhile.
+                        self._shell_source = self._current_source()
                         init["shellToken"] = self._shell_token
                     else:
+                        source, url = getattr(self, "_shell_source", None) or self._current_source()
                         init["hasApp"] = False
                         # Not told the other address: a web page has no need of the local one.
-                        init["sources"] = {init["source"]: init["sources"][init["source"]]}
+                        init["source"], init["sources"] = source, {source: url}
                     self.post_message(init)
                     if role == "shell":
                         self._deliver_waiting()
@@ -1384,9 +1393,11 @@ if orca is not None:
                 elif action == "source":
                     if data.get("value") in SOURCES:
                         self._set_cfg(source=data["value"])
+                        self._shell_source = self._current_source()
                 elif action == "local_url":
                     if valid_local_url(data.get("value")):
                         self._set_cfg(local_url=data["value"])
+                        self._shell_source = self._current_source()
                 elif action == "file" and CAN_SEND:
                     self._start_watcher()
                     # Plate check here (UI thread); decoding and writing a big

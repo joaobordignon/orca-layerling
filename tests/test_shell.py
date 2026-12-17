@@ -55,6 +55,16 @@ class ShellTokenTests(unittest.TestCase):
         for token in (self.page._token, self.page._shell_token):
             self.assertNotIn(token, message["html"])
 
+    def test_a_source_saved_later_does_not_move_the_loaded_shell_page(self):
+        self.own_page(action="ready")
+        loaded = self.page.messages[-1]
+        url = loaded["sources"][loaded["source"]]
+        self.page.get_config = lambda: '{"source": "local", "local_url": "http://127.0.0.1:47999/"}'
+        self.shell(action="shell_ready")
+        self.assertEqual(self.page.messages[-1]["url"], url)
+        self.shell(action="ready")
+        self.assertEqual(self.page.messages[-1]["sources"], {loaded["source"]: url})
+
     def test_only_the_own_page_learns_the_shell_token(self):
         self.own_page(action="ready")
         self.assertEqual(self.page.messages[-1]["shellToken"], self.page._shell_token)

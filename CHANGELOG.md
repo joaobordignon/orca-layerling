@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0).
 
+## [1.0.2] - 2026-12-17
+
+### Fixed
+- Designs made in the layerling tab are now kept after OrcaSlicer closes
+  ([#5](https://github.com/joaobordignon/orca-layerling/issues/5)). This needs
+  layerling 1.205.0 or newer (layerling.com has it); with an older one the tab
+  works as before and shows the warning.
+
+### Changed
+- The source, the local address and "exports too" can also be set on the
+  layerling panel in Prepare; a changed source or address applies after a
+  restart. With layerling 1.205.0 or newer they are only there.
+
 ## [1.0.1] - 2026-12-14
 
 ### Security
