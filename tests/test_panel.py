@@ -247,6 +247,8 @@ class PanelTests(unittest.TestCase):
                 with patch.object(page, "_start_watcher"), patch.object(page, "_cfg", return_value={}), \
                      patch.object(page, "post_message", editor_messages.append, create=True):
                     page.on_message({"action": "ready"})
+                    self.assertEqual([m["type"] for m in editor_messages], ["init"])
+                    page.on_message({"action": "stay"})  # not moving to the shell
                     self.assertEqual([m["type"] for m in editor_messages], ["init", "saved_for_layerling"])
                     self.assertEqual(editor_messages[-1]["path"], saved)
                     self.assertEqual(module._pending_saved, [])

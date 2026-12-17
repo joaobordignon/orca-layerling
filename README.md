@@ -1,16 +1,16 @@
 # orca-layerling
 
-layerling tab for OrcaSlicer 2.5 on Linux, version 1.0.1. The tab shows the
+layerling tab for OrcaSlicer 2.5 on Linux, version 1.0.2. The tab shows the
 layerling editor next to Prepare / Preview / Device, sends your designs
 straight onto the plate, and a panel in Prepare sends plate objects back to
 layerling.
 
 An unofficial community plugin, not made by the layerling authors.
 
-> **Warning: designs made in the tab are not kept.** They are lost when
-> OrcaSlicer closes ([#5](https://github.com/joaobordignon/orca-layerling/issues/5)).
-> Before closing, click **Back up all** on layerling's start page; next time,
-> click **Restore backup**.
+> **Your designs are kept with layerling 1.205.0 or newer** (layerling.com has
+> it). With an older local layerling they are lost when OrcaSlicer closes, and
+> the tab shows a warning: click **Back up all** on layerling's start page
+> before closing and **Restore backup** next time.
 
 ## What it is
 
@@ -18,8 +18,8 @@ orca-layerling is an OrcaSlicer Python plugin with two parts:
 
 - **The layerling tab.** It opens layerling's start page
   (`https://layerling.com/`), where you create a design or open one of yours.
-  A second source, "Local layerling", points at a URL you set in the tab (saved
-  in the plugin config; default `http://127.0.0.1:47317/`, the Omarchy app),
+  A second source, "Local layerling", points at a URL you set on the layerling
+  panel in Prepare (in the tab itself with a layerling older than 1.205.0; default `http://127.0.0.1:47317/`, the Omarchy app),
   used exactly as you wrote it. Once a design is open, the editor and the tab
   complete the embedding protocol v1 handshake and **Export → Send to
   OrcaSlicer** puts the model on the plate.
@@ -56,9 +56,11 @@ Publishing the plugin is described in [PUBLISHING.md](PUBLISHING.md).
    notification appears in the 3D view. Open **Prepare** yourself: plugins
    cannot switch tabs.
 
-The tab's bar also has the source selector, ⟳ to reload the editor, **exports
-too** (see below) and **log**, which shows every message between the editor,
-the tab and the plugin.
+The tab's bar has ⟳ to reload the editor and **log**, which shows every message
+between the editor, the tab and the plugin. The source, the local address and
+**Send downloaded exports too** (see below) are under **Tab settings** on the
+layerling panel in Prepare; a new source or address applies after a restart.
+With a layerling older than 1.205.0 the bar has them too.
 
 ## Round trip: layerling ⇄ plate
 
@@ -94,14 +96,16 @@ the tab and the plugin.
        dragging a file into the tab does not work.
    - **Recent files for layerling** lists the last five files saved this way
      that still exist, each with Copy full path.
+   - **Tab settings** holds the source, the local address and **Send downloaded
+     exports too**.
    - **Quick guide** sums this up. The footer links to layerling.com, its GitHub
      repository and guide, and to layerling's GitHub Sponsors and Ko-fi pages;
      they open in your browser (if that fails, the panel shows the link to copy).
 
 ## Downloads fallback ("exports too")
 
-For a layerling without Send to OrcaSlicer: with **exports too** ticked in the
-tab, new STL, STEP or OBJ files that land in your Downloads folder after the
+For a layerling without Send to OrcaSlicer: with **Send downloaded exports too**
+ticked, new STL, STEP or OBJ files that land in your Downloads folder after the
 tab was opened go onto the plate the same way. It is off by default and
 remembered. Files the panel saved for layerling are never picked up, and a 3MF
 is refused as above. The Downloads folder is found with `xdg-user-dir

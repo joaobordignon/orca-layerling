@@ -6,7 +6,7 @@
 # name = "layerling"
 # description = "The layerling CAD editor as an OrcaSlicer tab: send exports straight to the plate."
 # author = "joaobordignon"
-# version = "1.0.1"
+# version = "1.0.2"
 # ///
 """Embed the layerling editor and import protocol v1 exports over D-Bus.
 
@@ -69,6 +69,10 @@ _editor_state = (None, False, False)
 # The last "saved for layerling" message the tab page has not seen yet.
 _pending_saved: list[dict] = []
 WHOLE_PLATE_FILE = "whole-plate.3mf"
+# What the shell page may ask for. Settings and starting layerling are not in it.
+SHELL_ACTIONS = frozenset(("shell_ready", "ready", "resume", "bye", "editor_state", "log", "file", "add_copy", "send_download"))
+# The tab capability, for the settings in the Prepare panel (config is per capability).
+_tab = None
 # Inside OrcaSlicer, layerling's Import file chooser hides STL/3MF (its type
 # filter matches nothing in Orca's bundled GTK) and drag and drop into the
 # tab does not work, so the user types the path.
@@ -568,6 +572,14 @@ PAGE_HTML = r"""<!doctype html>
   #down { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 16px; }
   #down p { margin: 0; max-width: 46ch; color: var(--muted); }
   #log { flex: none; max-height: 7em; overflow: auto; margin: 0; padding: 4px 10px; font: 11px/1.4 ui-monospace, monospace; color: var(--muted); border-top: 1px solid #343942; display: none; }
+  /* color-scheme must match the shell's frame element, or WebKit paints the frame opaque. */
+  html.shelled { color-scheme: dark; overflow: hidden; }
+  html.shelled, html.shelled body { height: auto; min-height: 0; background: transparent; }
+  html.shelled .stage { flex: none; height: 0; }
+  html.shelled #app, html.shelled #down { display: none; }
+  html.shelled .bar { background: var(--bar); }
+  html.shelled #log { background: var(--bar); order: -1; }
+  html.shelled .bar, html.shelled #howtopanel { order: -2; }
 </style>
 </head>
 <body>
@@ -593,7 +605,8 @@ PAGE_HTML = r"""<!doctype html>
     <button id="logbtn" title="Show log">log</button>
   </div>
   <div id="howtopanel" hidden><p id="howtosteps"></p><button id="howtoclose" class="x" title="Close" aria-label="Close">×</button></div>
-  <p id="nokeep" role="note"><b>Designs made in this tab are not kept:</b> they are lost when OrcaSlicer closes.
+  <p id="nokeep" role="note"><b>Designs made here are not kept:</b> they are lost when OrcaSlicer closes.
+    This happens with a layerling older than 1.205.0, or when it could not be reached.
     Before closing, click <b>Back up all</b> on layerling's start page; next time, click <b>Restore backup</b>.</p>
   <div class="stage">
     <div id="toast" role="status" aria-live="polite" hidden><span id="toast-text"></span><span id="toast-actions"></span><button id="toast-close" title="Close" aria-label="Close">×</button></div>
@@ -616,17 +629,45 @@ const NO_SEND_HINT = 'Export (download) from layerling, then open the file in Or
 const HANDSHAKE_MS = 10000;
 const $ = (id) => document.getElementById(id);
 const log = (msg) => { const t = new Date().toLocaleTimeString(); $('log').textContent += `[${t}] ${msg}\n`; $('log').scrollTop = 1e9; };
-const hasOrca = typeof orca !== 'undefined' && orca && typeof orca.postMessage === 'function';
+// In the shell mode this same page runs in a sandboxed frame of layerling's
+// orca-shell.html, which is on top of the tab: it relays to the plugin and the editor.
+const SHELLED = __SHELLED__;
+const toShell = (m, transfer) => parent.postMessage(m, '*', transfer || []);
+const shellListeners = {};
+const on = (kind, fn) => { (shellListeners[kind] ||= []).push(fn); };
+if (SHELLED) {
+  window.addEventListener('message', (event) => {
+    if (event.source !== parent || !event.data) return;
+    for (const fn of shellListeners[event.data.k] || []) fn(event.data);
+  });
+}
+const bridge = SHELLED
+  ? { postMessage: (message) => toShell({ k: 'orca', message }), onMessage: (fn) => on('plugin', (e) => fn(e.message)) }
+  : (typeof orca !== 'undefined' ? orca : null);
+const hasOrca = !!bridge && typeof bridge.postMessage === 'function';
 // Any page shown in this tab gets the orca bridge; the plugin obeys only this token.
 const PAGE_TOKEN = __PAGE_TOKEN__;
-const post = (m) => { if (hasOrca) orca.postMessage({ ...m, token: PAGE_TOKEN }); else log('no orca bridge: ' + JSON.stringify(m).slice(0, 200)); };
+const post = (m) => { if (hasOrca) bridge.postMessage({ ...m, token: PAGE_TOKEN }); else log('no orca bridge: ' + JSON.stringify(m).slice(0, 200)); };
 const status = (text, cls) => { $('status').textContent = text; $('status').className = cls || ''; };
 const info = (text) => { $('info').textContent = text; $('info').title = text; };
 let sources = __SOURCES__;
 let source = 'web', canSend = false, connected = false, waitTimer = null, handshakeTimer = null, loadSequence = 0;
 let host = null;
 
-const iframe = $('app');
+// Shell mode: the editor frame belongs to the shell; these stand in for it.
+const editorFrame = {
+  postMessage: (data) => toShell({ k: 'editor', data }, data && data.data instanceof ArrayBuffer ? [data.data] : []),
+};
+const iframe = SHELLED ? {
+  contentWindow: editorFrame,
+  style: {},
+  set src(url) { toShell({ k: 'load' }); },
+  addEventListener: (type, fn) => on('frame-' + type, fn),
+} : $('app');
+const editorEvents = SHELLED ? {
+  addEventListener: (type, fn) => on('from-editor', (e) => fn({ source: editorFrame, origin: e.origin, data: e.data })),
+  removeEventListener: () => {},
+} : window;
 const reportEditor = () => {
   if (hasOrca) post({ action: 'editor_state', connected, offers: connected && host?.offers() === true });
 };
@@ -639,7 +680,7 @@ iframe.addEventListener('load', () => host?.frameLoaded());
 
 function createHost() {
   return createLayerlingHost({
-    window, iframe, name: 'OrcaSlicer', accepts: __SEND_FORMATS__, maxBytes: __MAX_MODEL_BYTES__,
+    window: editorEvents, iframe, name: 'OrcaSlicer', accepts: __SEND_FORMATS__, maxBytes: __MAX_MODEL_BYTES__,
     onReady() {
       connected = true;
       clearTimeout(handshakeTimer);
@@ -687,9 +728,30 @@ async function reachable(url) {
   try { await fetch(url, { mode: 'no-cors', cache: 'no-store' }); return true; } catch { return false; }
 }
 
+// The shell is there if its marker image loads (layerling.com sends no CORS header).
+function hasShell(url) {
+  return new Promise((resolve) => {
+    const image = new Image();
+    const done = (found) => { clearTimeout(timer); image.onload = image.onerror = null; resolve(found); };
+    const timer = setTimeout(done, 5000, false);
+    image.onload = () => done(true);
+    image.onerror = () => done(false);
+    image.src = new URL('orca-shell-marker.png?t=' + Date.now(), url).href;
+  });
+}
+let shellToken = '';
+// Tells the plugin this page is not moving to the shell, so it can send what waited.
+const stay = () => { if (!SHELLED) post({ action: 'stay' }); };
+
 async function load(next) {
   const sequence = ++loadSequence;
   source = sources[next] ? next : 'web';
+  // In the shell mode there is no "not running" screen: keep the loaded editor.
+  if (SHELLED && source === 'local' && !await reachable(sources[source])) {
+    if (sequence === loadSequence) toast('Local layerling is not running. Start it, then press reload.', 'failed');
+    return;
+  }
+  if (sequence !== loadSequence) return;
   if (host) host.reset();
   disconnectEditor();
   clearTimeout(waitTimer); clearTimeout(handshakeTimer);
@@ -697,9 +759,10 @@ async function load(next) {
   $('localurl').hidden = source !== 'local';
   $('localurl').value = sources.local;
   const url = sources[source];
-  const available = source !== 'local' || await reachable(url);
+  const available = SHELLED || source !== 'local' || await reachable(url);
   if (sequence !== loadSequence) return;
   if (!available) {
+    stay();
     $('down').style.display = 'flex'; iframe.style.visibility = 'hidden';
     $('downtext').textContent = `The tab shows your local layerling at ${new URL(url).host}, which answers only while it runs.`;
     info('Local layerling is not running');
@@ -707,6 +770,14 @@ async function load(next) {
     return;
   }
   $('down').style.display = 'none'; iframe.style.visibility = 'visible';
+  if (shellToken && await hasShell(url)) {
+    if (sequence !== loadSequence) return;
+    log('opening the layerling shell page');
+    location.replace(new URL('orca-shell.html', url).href + '#t=' + shellToken);
+    return;
+  }
+  if (sequence !== loadSequence) return;
+  stay();
   if (canSend) {
     info('Waiting for the editor handshake…');
     handshakeTimer = setTimeout(noHandshake, HANDSHAKE_MS);
@@ -813,7 +884,7 @@ $('addcopy').onclick = () => {
 };
 
 // Everything the editor says, for the log panel and Orca's log; file data as its size only.
-window.addEventListener('message', (event) => {
+editorEvents.addEventListener('message', (event) => {
   const m = event.data;
   if (event.source !== iframe.contentWindow || !m || typeof m.type !== 'string' || !m.type.startsWith('layerling:')) return;
   let text = `editor → ${m.type}`;
@@ -834,7 +905,12 @@ function init(msg) {
   $('auto').checked = !!msg.auto;
   $('autolabel').hidden = !canSend;
   $('start').hidden = !msg.hasApp;
+  shellToken = msg.shellToken || '';
   if (!host) host = createHost();
+  if (SHELLED) {
+    // Changing these needs the plugin's own page: they are in the Prepare panel.
+    for (const id of ['source', 'localurl', 'autolabel', 'nokeep']) $(id).style.display = 'none';
+  }
   if (canSend) log('plugin ready; exports are watched in Downloads');
   else { status(NO_SEND_TEXT); log('sending to the plate is not available on this system'); }
   load(msg.source);
@@ -852,14 +928,14 @@ function receiveOffer(msg) {
 }
 
 if (hasOrca) {
-  window.addEventListener('pagehide', () => {
+  if (!SHELLED) window.addEventListener('pagehide', () => {
     if (host) host.reset();
     disconnectEditor();
     post({ action: 'bye' });
   });
   // "Back" can restore this page without running its scripts again.
-  window.addEventListener('pageshow', (event) => { if (event.persisted) post({ action: 'resume' }); });
-  orca.onMessage((msg) => {
+  if (!SHELLED) window.addEventListener('pageshow', (event) => { if (event.persisted) post({ action: 'resume' }); });
+  bridge.onMessage((msg) => {
     log('plugin → ' + JSON.stringify(msg).slice(0, 200));
     switch (msg.type) {
       case 'init':
@@ -871,6 +947,9 @@ if (hasOrca) {
       case 'new_export':
         log(`new export in Downloads: ${msg.file.name}`);
         if (msg.send) post({ action: 'send_download', ref: msg.ref });
+        break;
+      case 'auto':
+        $('auto').checked = !!msg.value;
         break;
       case 'log':
         log(msg.text);
@@ -890,6 +969,21 @@ if (hasOrca) {
         break;
     }
   });
+  if (SHELLED) {
+    document.documentElement.classList.add('shelled');
+    let last = '';
+    const report = () => {
+      const top = document.body.offsetHeight;
+      const box = $('toast').hidden ? null : $('toast').getBoundingClientRect();
+      const layout = { k: 'layout', top, total: box ? Math.max(top, Math.ceil(box.bottom) + 8) : top,
+        left: box ? Math.floor(box.left) - 8 : 0, right: box ? Math.ceil(box.right) + 8 : 0 };
+      const key = JSON.stringify(layout);
+      if (last !== key) { last = key; toShell(layout); }
+    };
+    new ResizeObserver(report).observe(document.body);
+    new MutationObserver(() => requestAnimationFrame(report)).observe(document.body, { subtree: true, childList: true, attributes: true });
+    report();
+  }
   post({ action: 'ready' });
 } else {
   // Opened outside OrcaSlicer (a browser, for testing): the handshake still runs.
@@ -910,8 +1004,9 @@ def host_module() -> str:
     return (HERE / "layerling_host.js").read_text(encoding="utf-8")
 
 
-def page_html(token: str = "") -> str:
+def page_html(token: str = "", shelled: bool = False) -> str:
     return (PAGE_HTML.replace("__PAGE_TOKEN__", json.dumps(token))
+            .replace("__SHELLED__", json.dumps(shelled))
             .replace("__SOURCES__", json.dumps({"web": WEB_URL, "local": DEFAULT_LOCAL_URL}))
             .replace("__SEND_FORMATS__", json.dumps(SEND_FORMATS))
             .replace("__PROJECT_3MF_TEXT__", json.dumps(PROJECT_3MF_TEXT))
@@ -1009,10 +1104,20 @@ if orca is not None:
         def has_config_ui(self):
             return False
 
+        def __init__(self):
+            super().__init__()
+            global _tab
+            _tab = self
+
         def get_ui(self):
             # A new token for each page: only the page built here holds it.
+            global _tab
+            _tab = self
             self._token = secrets.token_hex(16)
+            self._shell_token = secrets.token_hex(16)
+            self._sent_names = set()
             self._on_top = False
+            self._shell_source = None
             return page_html(self._token)
 
         # -- config -----------------------------------------------------
@@ -1108,6 +1213,8 @@ if orca is not None:
                     self.post_message({"type": "sent", "ok": False, "error": f"could not stage {name}: {error_text(exc)}"})
                     return
                 ok, via = (True, "updated in place") if updated else hand_to_orca(target)
+                if ok:
+                    self.__dict__.setdefault("_sent_names", set()).add(name)
             text = sent_text(name, updated) if ok else ""
             if ok:
                 error = notify(notify_text(name, updated))
@@ -1178,8 +1285,12 @@ if orca is not None:
                         self._held = [*getattr(self, "_held", []), msg][-5:]
                     print(f"[layerling] page is away, not delivered: {msg.get('type')}", file=sys.stderr)
                     return False
+            return self._push(msg)
+
+        def _push(self, msg):
             # Everything the tab is told also goes to Orca's log.
-            print(f"[layerling] → page: {log_summary(msg)}", file=sys.stderr)
+            logged = {k: v for k, v in msg.items() if k not in ("html", "shellToken")}
+            print(f"[layerling] → page: {log_summary(logged)}", file=sys.stderr)
             return super().post_message(msg)
 
         def _gate(self):
@@ -1196,33 +1307,76 @@ if orca is not None:
             for message in held:
                 self.post_message(message)
 
-        def _from_own_page(self, data) -> bool:
-            """Check and remove the token; it never reaches a log."""
-            expected = getattr(self, "_token", None)
+        def _sender(self, data) -> str | None:
+            """Check and remove the token; it never reaches a log. "page" or "shell"."""
             given = data.pop("token", None)
-            return (bool(expected) and isinstance(given, str)
-                    and hmac.compare_digest(given.encode(), expected.encode()))
+            if isinstance(given, str):
+                for role, expected in (("page", getattr(self, "_token", None)),
+                                       ("shell", getattr(self, "_shell_token", None))):
+                    if expected and hmac.compare_digest(given.encode(), expected.encode()):
+                        return role
+            return None
+
+        def _current_source(self) -> tuple:
+            cfg = read_config(self._cfg())
+            return cfg["source"], WEB_URL if cfg["source"] == "web" else cfg["local_url"]
+
+        def settings(self) -> dict:
+            cfg = read_config(self._cfg())
+            return {**{key: cfg[key] for key in ("source", "local_url", "auto")}, "canSend": CAN_SEND}
+
+        def change_settings(self, data: dict) -> None:
+            """From the Prepare panel. Source and address apply after a restart."""
+            if data.get("source") in SOURCES:
+                self._set_cfg(source=data["source"])
+            if valid_local_url(data.get("local_url")):
+                self._set_cfg(local_url=data["local_url"])
+            if isinstance(data.get("auto"), bool):
+                self._set_cfg(auto=data["auto"])
+                self.post_message({"type": "auto", "value": data["auto"]})
 
         def on_message(self, data):
             global _editor_state
             if not isinstance(data, dict):
                 return
             data = dict(data)
-            if not self._from_own_page(data):
+            role = self._sender(data)
+            if role is None:
                 print("[layerling] ignored a message without the page token", file=sys.stderr)
                 return
             action = data.get("action")
+            if role == "shell" and action not in SHELL_ACTIONS:
+                print(f"[layerling] refused from the shell page: {str(action)[:40]}", file=sys.stderr)
+                return
             if action == "log":
                 # The page's own log lines (e.g. what the editor sent).
                 print(f"[layerling] page: {str(data.get('text'))[:300]}", file=sys.stderr)
                 return
             print(f"[layerling] page → {log_summary(data)}", file=sys.stderr)
             try:
-                if action == "ready":
+                if action == "shell_ready" and role == "shell":
+                    _source, url = getattr(self, "_shell_source", None) or self._current_source()
+                    # Past the gate: nothing else may go until the toolbar says "ready".
+                    self._push({"type": "shell_toolbar", "url": url, "html": page_html(shelled=True)})
+                elif action == "ready":
                     _editor_state = (self, False, False)
                     self._on_top = True
                     self._start_watcher()
-                    self.post_message(init_message(self._cfg(), CAN_SEND, os.path.exists(LAYERLING_APP)))
+                    init = init_message(self._cfg(), CAN_SEND, os.path.exists(LAYERLING_APP))
+                    if role == "page":
+                        # The shell page is opened from this address and stays on it
+                        # until a restart, whatever the panel saves meanwhile.
+                        self._shell_source = self._current_source()
+                        init["shellToken"] = self._shell_token
+                    else:
+                        source, url = getattr(self, "_shell_source", None) or self._current_source()
+                        init["hasApp"] = False
+                        # Not told the other address: a web page has no need of the local one.
+                        init["source"], init["sources"] = source, {source: url}
+                    self.post_message(init)
+                    if role == "shell":
+                        self._deliver_waiting()
+                elif action == "stay" and role == "page":
                     self._deliver_waiting()
                 elif action == "resume":
                     _editor_state = (self, False, False)
@@ -1239,9 +1393,11 @@ if orca is not None:
                 elif action == "source":
                     if data.get("value") in SOURCES:
                         self._set_cfg(source=data["value"])
+                        self._shell_source = self._current_source()
                 elif action == "local_url":
                     if valid_local_url(data.get("value")):
                         self._set_cfg(local_url=data["value"])
+                        self._shell_source = self._current_source()
                 elif action == "file" and CAN_SEND:
                     self._start_watcher()
                     # Plate check here (UI thread); decoding and writing a big
@@ -1249,7 +1405,9 @@ if orca is not None:
                     self._send_export(data)
                 elif action == "add_copy" and CAN_SEND:
                     self._start_watcher()
-                    self._add_copy(data.get("name"))
+                    name = data.get("name")
+                    if role == "page" or (isinstance(name, str) and name in getattr(self, "_sent_names", ())):
+                        self._add_copy(name)
                 elif action == "send_download" and CAN_SEND:
                     # Only the file the watcher announced, once.
                     announced = getattr(self, "_announced", None)
@@ -1329,6 +1487,16 @@ PANEL_HTML = r"""<!doctype html>
 <section id="recent" hidden>
   <h2>Recent files for layerling</h2>
   <ul id="recentfiles"></ul>
+</section>
+<section id="settings" hidden>
+  <h2>Tab settings</h2>
+  <select id="source" aria-label="Which layerling the tab shows">
+    <option value="web">layerling.com</option>
+    <option value="local">Local layerling</option>
+  </select>
+  <input id="localurl" class="path-field" type="url" required pattern="https?://.+" aria-label="Address of your local layerling">
+  <p>The source and address apply after restarting OrcaSlicer.</p>
+  <label id="autolabel" title="Exports that land in Downloads go onto the plate"><input type="checkbox" id="auto"> Send downloaded exports too</label>
 </section>
 <details id="quick-guide">
   <summary>Quick guide</summary>
@@ -1416,6 +1584,20 @@ PANEL_HTML = r"""<!doctype html>
     }
   }
 
+  const change = settings => orca.postMessage({type: "settings", ...settings});
+  $("source").onchange = () => { $("localurl").hidden = $("source").value !== "local"; change({source: $("source").value}); };
+  $("localurl").onchange = () => { if ($("localurl").reportValidity()) change({local_url: $("localurl").value.trim()}); };
+  $("auto").onchange = () => change({auto: $("auto").checked});
+  function renderSettings(settings) {
+    $("settings").hidden = !settings;
+    if (!settings) return;
+    $("source").value = settings.source;
+    if (document.activeElement !== $("localurl")) $("localurl").value = settings.local_url;
+    $("localurl").hidden = settings.source !== "local";
+    $("auto").checked = settings.auto;
+    $("autolabel").hidden = !settings.canSend;
+  }
+
   const guide = $("quick-guide");
   try { guide.open = localStorage.getItem("layerling.quickGuideOpen") === "true"; } catch {}
   guide.ontoggle = () => {
@@ -1449,6 +1631,7 @@ PANEL_HTML = r"""<!doctype html>
       $("status").textContent = message.message;
       if (message.type === "offered") $("saved").hidden = true;
     } else if (message.type === "state") {
+      renderSettings(message.settings);
       renderRecent(message.recent);
       const designs = $("designs");
       designs.replaceChildren();
@@ -1724,6 +1907,7 @@ if orca is not None:
                 "type": "state",
                 "designs": rows,
                 "recent": self._recent_files(),
+                "settings": _tab.settings() if _tab is not None else None,
                 "objects": [{"id": key, "name": obj.name or "Object"} for key, obj in targets.items()],
             })
 
@@ -1776,6 +1960,10 @@ if orca is not None:
                     return
                 if data.get("action") == "open_url":
                     self._open_link(data.get("key"))
+                    return
+                if data.get("type") == "settings":
+                    if _tab is not None:
+                        _tab.change_settings(data)
                     return
                 if data.get("type") not in ("refresh", "export"):
                     return
